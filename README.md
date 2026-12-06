@@ -1,6 +1,16 @@
 # Katzensprung
 
-(Repo und Worker heißen weiter `monitor`; die Adresse bleibt https://qneih.github.io/monitor/.)
+Live departures and trip planning for Cologne's trams and buses (KVB), with push notifications that tell invited contacts when you set off and arrive.
+
+**[Open the app](https://qneih.github.io/katzensprung/)** (German interface) · [![Deploy](https://github.com/QNeih/katzensprung/actions/workflows/pages.yml/badge.svg)](https://github.com/QNeih/katzensprung/actions/workflows/pages.yml)
+
+<img src="docs/demo.gif" alt="Katzensprung: live departures at a stop, then a planned trip" width="300">
+
+- **What:** an installable web app (PWA): your own stops with live departures (real time, delay, countdown), a trip planner with transfers, and a running trip that sends you a countdown and sends contacts arrival updates.
+- **How:** a Cloudflare Worker reads the open but undocumented VRS timetable service, parses its HTML route results into JSON, keeps accounts, contacts and push subscriptions in D1, and runs a cron every minute that sends Web Push.
+- **Stack:** React, Vite, Cloudflare Workers and D1, Web Push (VAPID), Google sign-in.
+
+The rest of this README is in German, like the app. The worker is still called `monitor`.
 
 PWA für Live-Abfahrten im KVB-Netz (Köln). React + Vite, deployt über GitHub Pages (jeder Push auf `main`).
 
@@ -47,6 +57,7 @@ Worker deployen: `worker/worker.js` als Modul-Worker `monitor` hochladen (Cloudf
 npm install
 npm run dev      # http://localhost:5173
 npm run build    # nach dist/
+npm run demo-gif # docs/demo.gif mit Live-Daten im installierten Chrome aufnehmen
 ```
 
 Service Worker (`public/sw.js`): immer zuerst Netz, Cache nur offline; Abfahrten nie.
