@@ -3,6 +3,7 @@ import { api, countdown, hhmm, shortName, tripFromLeg, useAuth, useNow, usePoll 
 import { pickReturn, settleArrival } from './arrival.js';
 import { followConnection, legsOfRoute } from './connection.js';
 import StopSearch from './StopSearch.jsx';
+import { collapsedCount } from './stops.js';
 import Plan, { Planner } from './Plan.jsx';
 import { Arrow, Down, Paws, Undo } from './icons.jsx';
 
@@ -116,11 +117,9 @@ function TripStops({ trip, now, onPick }) {
 
 // Haltestellen als Stepper: bereits befahrene (auch der Start) oben gestapelt (antippen zum Aufklappen), danach die folgenden.
 // Die letzte Haltestelle bleibt immer sichtbar.
-function StopList({ stops, now, onPick, mark }) {
+function StopList({ stops, now, onPick, mark, arrived }) {
   const [open, setOpen] = useState(false);
-  const passed = (s) => t(s) < now - 30;
-  let e = 0;
-  while (e < stops.length - 1 && passed(stops[e])) e++;
+  const e = collapsedCount(stops.map(t), now, !!arrived);
   const row = (s, i) => (
     <StopRow key={s.id + s.plan} s={s} now={now} passed={i < e} mark={mark?.(i)}
       onClick={onPick && i >= e ? () => onPick(s, i) : undefined} />
@@ -193,7 +192,7 @@ function Journey({ trip, setTrip, now, onClear, onArrival, backOpen, onCloseBack
         <button type="button" className="x" onClick={onClear} aria-label="Ziel zurücknehmen" title="Ziel zurücknehmen"><Undo /></button>
       </div>
       {!route.matched && !arrived && <p className="banner">Diese Verbindung fährt nicht mehr ({trip.line} → {trip.direction}, {trip.plan}). Plane neu, wenn du sie nicht mehr erreichst.</p>}
-      <Legs route={route} rides={rides} now={now} />
+      <Legs route={route} rides={rides} now={now} arrived={arrived} />
       <BackChoice trip={trip} setTrip={setTrip} rides={rides} arr={t(arrival)} arrived={arrived} now={now} open={backOpen} onClose={onCloseBack} />
     </>
   );
@@ -241,13 +240,13 @@ function BackChoice({ trip, setTrip, rides, arr, arrived, now, open, onClose }) 
   );
 }
 
-function Legs({ route, rides, now }) {
+function Legs({ route, rides, now, arrived }) {
   return route.legs.map((l, i) => l.type === 'walk'
     ? <p key={i} className="walk" aria-label="Fußweg"><Paws />{l.minutes ? ` ${l.minutes} min` : ''}</p>
     : (
       <div key={i} className="leg">
         <h2 className="sec"><span className="line sm">{l.line}</span> {l.direction}</h2>
-        <StopList stops={l.stops} now={now}
+        <StopList stops={l.stops} now={now} arrived={arrived}
           mark={(j) => (j === 0 ? (i === 0 ? 'Start' : 'Einstieg') : j === l.stops.length - 1 ? (l === rides.at(-1) ? 'Ausstieg' : 'Umstieg') : null)} />
       </div>
     ));
