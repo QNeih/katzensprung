@@ -24,6 +24,8 @@
 // Bindings: DB (D1), VAPID_PRIVATE (JWK, geheim), VAPID_PUBLIC, SESSION_SECRET (geheim), GOOGLE_CLIENT_ID.
 // Jede JSON-Antwort enthält `now` (Serverzeit in Unix-Sekunden), damit die App eine falsch gehende Handyuhr ausgleicht.
 
+import { cleanLegs, followConnection } from '../src/connection.js';
+
 const LEGACY = new Set(['c7b9e206e5a96d00ddc7b174b3c8b621', '261a26437a2829b18f972a268b25c598']);
 const IFOPT = /^de:\d{5}:\d{1,6}$/;
 const KOELN = 'de:05315:';
@@ -422,6 +424,7 @@ async function putTrip(env, email, { trip }) {
     // vorab gewählte Rückfahrt (wird bei Ankunft der neue Sprung) / dieser Sprung ist der Rückweg (endet still bei Ankunft)
     back: cleanLeg(trip.back),
     ret: !!trip.ret,
+    legs: cleanLegs(trip.legs),
   };
   const old = await env.DB.prepare('SELECT trip, state FROM trips WHERE owner = ?').bind(email).first();
   let state = {};
@@ -456,7 +459,7 @@ async function putTrip(env, email, { trip }) {
 }
 function cleanLeg(b) {
   if (!b || !IFOPT.test(b.stopId || '') || !b.line || !/^\d\d:\d\d$/.test(b.plan || '') || !Number(b.ts)) return null;
-  return { stopId: b.stopId, stopName: String(b.stopName || '').slice(0, 120), line: String(b.line).slice(0, 10), direction: String(b.direction || '').slice(0, 120), platform: String(b.platform || '').slice(0, 20), plan: b.plan, ts: Number(b.ts) };
+  return { stopId: b.stopId, stopName: String(b.stopName || '').slice(0, 120), line: String(b.line).slice(0, 10), direction: String(b.direction || '').slice(0, 120), platform: String(b.platform || '').slice(0, 20), plan: b.plan, ts: Number(b.ts), legs: cleanLegs(b.legs) };
 }
 // Rückweg aus trip.back; gleiche Felder wie returnTrip() in der App, damit deren PUT den Stand nicht zurücksetzt.
 const returnTrip = (trip) => ({ ...trip.back, selectedAt: trip.selectedAt, dest: { id: trip.stopId, name: trip.stopName }, invite: trip.invite || [], countdown: true, back: null, ret: true });
@@ -487,13 +490,12 @@ function planTs(trip) {
 }
 const t = (s) => s.rt ?? s.plan;
 
-// Die Verbindung des Sprungs: mit der gewählten Fahrt (Linie, Haltestelle, Fahrplanzeit), sonst die nächste danach.
+// Die Verbindung des Sprungs: genau die gewählte (alle Fahrten und Umstiege) mit Echtzeit, nie eine andere; fehlt sie, null.
 // 5 min früher suchen: der VRS lässt Fahrten weg, die vor der Suchzeit abgefahren sind.
 async function tripRoute(trip, dep) {
   const routes = await route(trip.stopId, trip.dest.id, Math.min(planTs(trip), dep || trip.ts) - 300, false);
-  const first = (r) => r.legs.find((l) => l.type === 'ride');
-  return routes.find((x) => { const l = first(x); return l && l.line === trip.line && l.stops[0]?.id === trip.stopId && hhmm(l.stops[0].plan) === trip.plan; })
-    || routes.find((x) => { const l = first(x); return l && t(l.stops[0]) >= trip.ts - 60; }) || routes[0] || null;
+  const { route: r, running } = followConnection(routes, trip);
+  return running ? r : null;
 }
 
 // Mitverfolgen: was ein eingeladener Kontakt nach dem Antippen einer Benachrichtigung sieht (nur lesen).

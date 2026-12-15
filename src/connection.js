@@ -1,0 +1,50 @@
+const hm = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' });
+const clock = (ts) => hm.format(new Date(Math.floor(ts / 60) * 60000));
+const minute = (ts) => Math.floor(ts / 60);
+
+export const ridesOf = (route) => route.legs.filter((l) => l.type === 'ride');
+
+export const legsOfRoute = (route) => ridesOf(route).map((l) => {
+  const from = l.stops[0], to = l.stops.at(-1);
+  return { line: l.line, direction: l.direction, from: { id: from.id, name: from.name }, to: { id: to.id, name: to.name }, dep: from.plan, arr: to.plan };
+});
+
+export function cleanLegs(legs) {
+  if (!Array.isArray(legs) || !legs.length || legs.length > 8) return null;
+  const out = [];
+  for (const l of legs) {
+    if (!l || !l.line || !l.from?.id || !l.to?.id || !Number(l.dep) || !Number(l.arr)) return null;
+    out.push({
+      line: String(l.line).slice(0, 10), direction: String(l.direction || '').slice(0, 120),
+      from: { id: String(l.from.id), name: String(l.from.name || '').slice(0, 120) },
+      to: { id: String(l.to.id), name: String(l.to.name || '').slice(0, 120) },
+      dep: Number(l.dep), arr: Number(l.arr),
+    });
+  }
+  return out;
+}
+
+export function routeFromLegs(legs) {
+  const stop = (s, plan) => ({ id: s.id, name: s.name, place: '', platform: null, plan, rt: null });
+  return { legs: legs.map((l) => ({ type: 'ride', line: l.line, direction: l.direction, product: '', stops: [stop(l.from, l.dep), stop(l.to, l.arr)] })) };
+}
+
+const sameLegs = (route, legs) => {
+  const rides = ridesOf(route);
+  return rides.length === legs.length && rides.every((r, i) => {
+    const l = legs[i], from = r.stops[0], to = r.stops.at(-1);
+    return r.line === l.line && from.id === l.from.id && to.id === l.to.id && minute(from.plan) === minute(l.dep);
+  });
+};
+
+const sameFirstRide = (route, trip) => {
+  const r = ridesOf(route)[0];
+  return !!r && r.line === trip.line && r.stops[0].id === trip.stopId && clock(r.stops[0].plan) === trip.plan;
+};
+
+export function followConnection(routes, trip) {
+  const stored = cleanLegs(trip.legs);
+  const route = routes.find((r) => (stored ? sameLegs(r, stored) : sameFirstRide(r, trip))) || null;
+  if (route) return { route, running: true };
+  return { route: stored ? routeFromLegs(stored) : null, running: false };
+}
