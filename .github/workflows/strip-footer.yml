@@ -1,0 +1,52 @@
+name: Strip assistant footer
+on:
+  issues:
+    types: [opened, edited]
+  issue_comment:
+    types: [created, edited]
+  pull_request_target:
+    types: [opened, edited]
+  pull_request_review:
+    types: [submitted, edited]
+  pull_request_review_comment:
+    types: [created, edited]
+permissions:
+  issues: write
+  pull-requests: write
+jobs:
+  strip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const strip = (body) => {
+              if (!body) return null;
+              const lines = body.replace(/\r\n/g, "\n").split("\n");
+              const isFooter = (l) => /Generated (by|with) \[Claude Code\]/.test(l);
+              const at = lines.findIndex(isFooter);
+              if (at < 0) return null;
+              const tailOk = lines.slice(at + 1).every((l) => l.trim() === "" || /^<?https:\/\/claude\.(ai|com)\/code\S*>?$/.test(l.trim()));
+              if (!tailOk) return null;
+              let end = at;
+              while (end > 0 && /^\s*(-{3,}|\*{3,}|_{3,})?\s*$/.test(lines[end - 1])) end--;
+              return lines.slice(0, end).join("\n").replace(/\s+$/, "") + "\n";
+            };
+            const p = context.payload;
+            const { owner, repo } = context.repo;
+            if (p.comment && context.eventName === "pull_request_review_comment") {
+              const body = strip(p.comment.body);
+              if (body !== null) await github.rest.pulls.updateReviewComment({ owner, repo, comment_id: p.comment.id, body });
+            } else if (p.comment) {
+              const body = strip(p.comment.body);
+              if (body !== null) await github.rest.issues.updateComment({ owner, repo, comment_id: p.comment.id, body });
+            } else if (p.review) {
+              const body = strip(p.review.body);
+              if (body !== null) await github.rest.pulls.updateReview({ owner, repo, pull_number: p.pull_request.number, review_id: p.review.id, body });
+            } else if (p.pull_request) {
+              const body = strip(p.pull_request.body);
+              if (body !== null) await github.rest.pulls.update({ owner, repo, pull_number: p.pull_request.number, body });
+            } else if (p.issue) {
+              const body = strip(p.issue.body);
+              if (body !== null) await github.rest.issues.update({ owner, repo, issue_number: p.issue.number, body });
+            }
