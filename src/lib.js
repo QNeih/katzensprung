@@ -134,9 +134,16 @@ export const pushSupported = () => 'serviceWorker' in navigator && 'PushManager'
 export async function pushState() {
   if (!pushSupported()) return 'unsupported';
   if (Notification.permission === 'denied') return 'denied';
-  const reg = await navigator.serviceWorker.getRegistration();
-  const sub = reg && (await reg.pushManager.getSubscription());
+  const sub = await currentSubscription();
   return sub ? 'on' : 'off';
+}
+
+async function currentSubscription() {
+  const sw = navigator.serviceWorker;
+  let timer;
+  const reg = (await sw.getRegistration()) || (await Promise.race([sw.ready, new Promise((r) => { timer = setTimeout(r, 4000); })]));
+  clearTimeout(timer);
+  return reg ? reg.pushManager.getSubscription() : null;
 }
 
 export async function enablePush() {
@@ -148,11 +155,25 @@ export async function enablePush() {
 }
 
 export async function disablePush() {
-  const reg = await navigator.serviceWorker.getRegistration();
-  const sub = reg && (await reg.pushManager.getSubscription());
+  const sub = await currentSubscription();
   if (!sub) return;
   await api('/push', {}, { method: 'DELETE', body: { endpoint: sub.endpoint } }).catch(() => {});
   await sub.unsubscribe();
+}
+
+export async function registerExistingPush() {
+  if (!getAuth()?.token || !pushSupported()) return;
+  const sub = await currentSubscription();
+  if (!sub) return;
+  await api('/push', {}, { method: 'POST', body: { subscription: sub.toJSON() } }).catch(() => {});
+}
+
+export async function signOut() {
+  if (pushSupported()) {
+    const sub = await currentSubscription().catch(() => null);
+    if (sub) await api('/push', {}, { method: 'DELETE', body: { endpoint: sub.endpoint } }).catch(() => {});
+  }
+  setAuth(null);
 }
 
 // Laufenden Sprung an den Worker melden (für die Benachrichtigungen). Ohne Anmeldung: nichts.
