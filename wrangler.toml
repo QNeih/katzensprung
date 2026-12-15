@@ -1,0 +1,16 @@
+name = "monitor"
+main = "worker/worker.js"
+compatibility_date = "2026-11-01"
+account_id = "4ea0cc015284f2f26f101793b002a250"
+
+[vars]
+GOOGLE_CLIENT_ID = "831637996840-c5j3gr7dnrerbguae5dl1pf8c72df47b.apps.googleusercontent.com"
+VAPID_PUBLIC = "BEPM96CDxwUZTivXrMAjDQgb2yzs2DqGc5utaOlTLoJ7lPAlu_nw3cdqSyFP3kNS08M9VFxpvWPFqaq5Tja7XIc"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "monitor"
+database_id = "3da1e24e-d4e8-4556-ad36-b928d165acce"
+
+[triggers]
+crons = ["* * * * *"]

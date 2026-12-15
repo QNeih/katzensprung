@@ -51,7 +51,7 @@ Jede Antwort enthält `now` (Serverzeit), damit die App eine falsch gehende Hand
 
 Bekannte Eigenheiten: VRS liefert abwechselnd zwei leicht verschiedene Datenstände; die App lässt eine einmal gesehene Echtzeit nicht wieder verschwinden. Ändert VRS sein HTML, bricht `/route` (Parser in `parseRoutes`).
 
-Worker deployen: `npm run build:worker` ausführen und `dist-worker/worker.js` (das Bundle mit den gemeinsamen Modulen aus `src/`) als Modul-Worker `monitor` hochladen (Cloudflare-Dashboard, Wrangler oder API). Bindings: `DB` (D1 `monitor`), `VAPID_PUBLIC`, `GOOGLE_CLIENT_ID` (Klartext), `VAPID_PRIVATE`, `SESSION_SECRET` (Secrets); Cron `* * * * *`.
+Worker deployen: automatisch bei jedem Push auf `main`, der `worker/` oder `src/` ändert (Workflow „Deploy worker“, Wrangler mit `wrangler.toml`; braucht das Repo-Secret `CLOUDFLARE_API_TOKEN`). Von Hand: `npx wrangler deploy`. Bindings: `DB` (D1 `monitor`), `VAPID_PUBLIC`, `GOOGLE_CLIENT_ID` (Klartext, in `wrangler.toml`), `VAPID_PRIVATE`, `SESSION_SECRET` (Secrets, nur im Dashboard); Cron `* * * * *`.
 
 ## Entwicklung
 
