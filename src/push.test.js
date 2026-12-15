@@ -16,7 +16,7 @@ function setup({ sub = SUB, token = 'tok' } = {}) {
   vi.stubGlobal('navigator', { serviceWorker: sw });
   vi.stubGlobal('fetch', vi.fn(async (url, init) => {
     calls.push({ url: String(url), method: init.method, auth: init.headers.Authorization, body: init.body && JSON.parse(init.body), tokenAtCall: JSON.parse(store.get('auth') || 'null')?.token });
-    return { status: 200, json: async () => ({ ok: true }) };
+    return { status: 200, ok: true, json: async () => ({ ok: true }) };
   }));
   return { sw, store, calls, unsubscribe, reg, state };
 }
@@ -37,13 +37,21 @@ describe('sign-out', () => {
     expect(t.store.has('auth')).toBe(false);
   });
 
-  it('still signs out when the server is unreachable', async () => {
+  it('keeps the user signed in and reports the error when the server cannot be reached', async () => {
     const t = setup();
     vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
     const { signOut } = await import('./lib.js');
-    await signOut();
-    expect(t.store.has('auth')).toBe(false);
+    await expect(signOut()).rejects.toThrow('offline');
+    expect(t.store.has('auth')).toBe(true);
     expect(t.unsubscribe).not.toHaveBeenCalled();
+  });
+
+  it('keeps the user signed in when the server rejects the removal', async () => {
+    const t = setup();
+    vi.stubGlobal('fetch', vi.fn(async () => ({ status: 500, ok: false, json: async () => ({}) })));
+    const { signOut } = await import('./lib.js');
+    await expect(signOut()).rejects.toThrow('HTTP 500');
+    expect(t.store.has('auth')).toBe(true);
   });
 
   it('signs out without a request when there is no subscription', async () => {

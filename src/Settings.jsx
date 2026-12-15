@@ -11,6 +11,8 @@ export const ACCENTS = [
 export default function Settings({ settings, setSettings }) {
   const set = (k, v) => setSettings((s) => ({ ...s, [k]: v }));
   const auth = useAuth();
+  const [outErr, setOutErr] = useState('');
+  const leave = () => signOut().then(() => setOutErr(''), () => setOutErr('Abmelden fehlgeschlagen. Prüfe die Verbindung und versuche es erneut.'));
   return (
     <section className="page">
       <div className="head">
@@ -18,10 +20,11 @@ export default function Settings({ settings, setSettings }) {
         {auth && (
           <span className="me">
             {auth.user.picture && <img src={auth.user.picture} alt={auth.user.name} title={auth.user.email} referrerPolicy="no-referrer" />}
-            <button type="button" className="link" onClick={signOut}>Abmelden</button>
+            <button type="button" className="link" onClick={leave}>Abmelden</button>
           </span>
         )}
       </div>
+      {outErr && <p className="err">{outErr}</p>}
 
       <h2 className="sec">Akzentfarbe</h2>
       <div className="swatches" role="radiogroup" aria-label="Akzentfarbe">
@@ -117,7 +120,7 @@ function Account() {
         </label>
         {push === 'denied' && <p className="hint">In den Systemeinstellungen blockiert.</p>}
         {push === 'unsupported' && <p className="hint">Nicht verfügbar. Auf dem iPhone: Teilen → „Zum Home-Bildschirm“, dann aus der installierten App aktivieren.</p>}
-        <p className="hint">Countdown bis zur Abfahrt (jede Minute), „nächster Halt“ vor Umstieg und Ausstieg, Ankunft mit Bahn zurück. Kontakte erfahren Abfahrt, Verspätung und Ankunft.</p>
+        <p className="hint">Countdown bis zur Abfahrt (jede Minute), „nächster Halt“ vor Umstieg und Ausstieg. Kontakte erfahren Abfahrt, Verspätung und Ankunft.</p>
         {push === 'on' && <button type="button" className="ghost" onClick={test}>Test-Benachrichtigung</button>}
       </div>
 

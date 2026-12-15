@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { hhmm } from './connection.js';
 
 export const API = 'https://monitor.qneih.workers.dev';
 
@@ -29,10 +30,9 @@ export async function api(path, params = {}, { method = 'GET', body } = {}) {
   return d;
 }
 
-const hm = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' });
 const dayFmt = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', day: '2-digit', month: '2-digit' });
 // Uhrzeit abgeschnitten auf die Minute (wie die Tafel); der Countdown rechnet sekundengenau mit derselben Zahl.
-export const hhmm = (ts) => (ts ? hm.format(new Date(Math.floor(ts / 60) * 60000)) : '–');
+export { hhmm };
 export const day = (ts) => dayFmt.format(new Date(ts * 1000));
 
 // Countdown bis ts: mit Sekunden (m:ss) nur für die nächste Abfahrt, sonst ganze Minuten.
@@ -171,7 +171,7 @@ export async function registerExistingPush() {
 export async function signOut() {
   if (pushSupported()) {
     const sub = await currentSubscription().catch(() => null);
-    if (sub) await api('/push', {}, { method: 'DELETE', body: { endpoint: sub.endpoint } }).catch(() => {});
+    if (sub) await api('/push', {}, { method: 'DELETE', body: { endpoint: sub.endpoint } });
   }
   setAuth(null);
 }
