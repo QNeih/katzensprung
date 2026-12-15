@@ -24,6 +24,7 @@
 // Bindings: DB (D1), VAPID_PRIVATE (JWK, geheim), VAPID_PUBLIC, SESSION_SECRET (geheim), GOOGLE_CLIENT_ID.
 // Jede JSON-Antwort enthält `now` (Serverzeit in Unix-Sekunden), damit die App eine falsch gehende Handyuhr ausgleicht.
 
+import { arrivalStep } from '../src/arrival.js';
 import { cleanLegs, followConnection } from '../src/connection.js';
 
 const LEGACY = new Set(['c7b9e206e5a96d00ddc7b174b3c8b621', '261a26437a2829b18f972a268b25c598']);
@@ -461,8 +462,6 @@ function cleanLeg(b) {
   if (!b || !IFOPT.test(b.stopId || '') || !b.line || !/^\d\d:\d\d$/.test(b.plan || '') || !Number(b.ts)) return null;
   return { stopId: b.stopId, stopName: String(b.stopName || '').slice(0, 120), line: String(b.line).slice(0, 10), direction: String(b.direction || '').slice(0, 120), platform: String(b.platform || '').slice(0, 20), plan: b.plan, ts: Number(b.ts), legs: cleanLegs(b.legs) };
 }
-// Rückweg aus trip.back; gleiche Felder wie returnTrip() in der App, damit deren PUT den Stand nicht zurücksetzt.
-const returnTrip = (trip) => ({ ...trip.back, selectedAt: trip.selectedAt, dest: { id: trip.stopId, name: trip.stopName }, invite: trip.invite || [], countdown: true, back: null, ret: true });
 
 async function delTrip(env, email) {
   const had = await env.DB.prepare('SELECT state FROM trips WHERE owner = ?').bind(email).first();
@@ -609,7 +608,6 @@ async function step(env, owner, trip, st) {
   }
 
   // 2. Unterwegs: Verbindung zum Ziel (Echtzeit an jedem Halt)
-  const first = (r) => r.legs.find((l) => l.type === 'ride');
   const r = await tripRoute(trip, st.dep);
   if (!r) { await save(); return; }
   const rides = r.legs.filter((l) => l.type === 'ride');
@@ -649,29 +647,17 @@ async function step(env, owner, trip, st) {
     st.soon = true;
   }
 
-  // Angekommen (+ nächste Bahn zurück für mich)
-  if (n >= arr && trip.ret) {
-    // Rückweg: endet still (nur die Eingeladenen erfahren, dass ich zurück bin)
-    if (invited.length) await pushTo(env, invited, { title: `${who} ist zurück`, body: `${dest} um ${hhmm(arr)}`, tag: `trip-${owner}`, url: follow_url });
-    await env.DB.prepare('DELETE FROM trips WHERE owner = ?').bind(owner).run();
-    return;
-  }
   if (n >= arr) {
-    let back = '';
-    if (trip.back) {
-      const b = trip.back;
-      await pushTo(env, [owner], { title: `Angekommen: ${end.name}`, body: `Zurück: ${b.line} → ${b.direction} um ${hhmm(b.ts)}${b.platform ? `, ${b.platform}` : ''}`, tag: 'arrived', url: '?tab=jump' });
-      if (invited.length) await pushTo(env, invited, { title: `${who} ist angekommen`, body: `${dest} um ${hhmm(arr)}`, tag: `trip-${owner}`, url: follow_url });
-      await env.DB.prepare('UPDATE trips SET trip = ?, state = ?, updated = ? WHERE owner = ?').bind(JSON.stringify(returnTrip(trip)), '{}', n, owner).run();
+    const step = arrivalStep(trip, { who, dest, arrTime: hhmm(arr), tag: `trip-${owner}`, followUrl: follow_url, hasInvited: invited.length > 0 });
+    for (const p of step.pushes) await pushTo(env, invited, p.msg);
+    if (step.end) {
+      await env.DB.prepare('DELETE FROM trips WHERE owner = ?').bind(owner).run();
       return;
     }
-    try {
-      const rr = await route(trip.dest.id, trip.stopId, n, false);
-      const l = rr.map(first).find((x) => x && t(x.stops[0]) > n);
-      if (l) back = `Zurück: ${l.line} → ${l.direction} um ${hhmm(t(l.stops[0]))}${l.stops[0].platform ? `, Gleis ${l.stops[0].platform}` : ''}`;
-    } catch {}
-    await pushTo(env, [owner], { title: `Angekommen: ${end.name}`, body: back || `Ankunft ${hhmm(arr)}`, tag: 'arrived', url: '?tab=jump' });
-    if (invited.length) await pushTo(env, invited, { title: `${who} ist angekommen`, body: `${dest} um ${hhmm(arr)}`, tag: `trip-${owner}`, url: follow_url });
+    if (step.next) {
+      await env.DB.prepare('UPDATE trips SET trip = ?, state = ?, updated = ? WHERE owner = ?').bind(JSON.stringify(step.next), '{}', n, owner).run();
+      return;
+    }
     st.arrived = true;
     st.done = true;
   }

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, countdown, hhmm, nextAt, returnTrip, ridesOf, routeDep, shortName, tripFromLeg, useAuth, useNow, usePoll } from './lib.js';
+import { api, countdown, hhmm, shortName, tripFromLeg, useAuth, useNow, usePoll } from './lib.js';
+import { pickReturn, settleArrival } from './arrival.js';
 import { followConnection, legsOfRoute } from './connection.js';
 import StopSearch from './StopSearch.jsx';
-import Plan, { Planner, RouteCard } from './Plan.jsx';
+import Plan, { Planner } from './Plan.jsx';
 import { Arrow, Down, Paws, Undo } from './icons.jsx';
 
 export const TRIP_TTL = 48 * 3600; // Sprung setzt sich spätestens nach 48 h selbst zurück
@@ -23,7 +24,7 @@ const match = (routes, trip) => followConnection(routes, trip).route;
 const t = (s) => s.rt ?? s.plan;
 
 // Kopfkarte: oben Linie + Richtung (+ Zurücksetzen), darunter Ab/An mit der Zeit vorn (einzeilig) und der Countdown.
-export function TripCard({ line, direction, from, dep, depPlan, to, arr, arrPlan, count, onReset }) {
+export function TripCard({ line, direction, from, dep, depPlan, to, arr, arrPlan, count, onReset, onBack }) {
   return (
     <div className="tripcard">
       <div className="tc-head">
@@ -38,6 +39,7 @@ export function TripCard({ line, direction, from, dep, depPlan, to, arr, arrPlan
         </span>
         {count && <span className="count"><small>in</small><b>{count.text}</b><small>{count.unit}</small></span>}
       </div>
+      {onBack && <button type="button" className="ghost" onClick={onBack}>Rückweg</button>}
     </div>
   );
 }
@@ -45,7 +47,9 @@ export function TripCard({ line, direction, from, dep, depPlan, to, arr, arrPlan
 export default function Jump({ trip, setTrip, onHome, onReset }) {
   const now = useNow();
   const [arrival, setArrival] = useState(null); // Ankunft am Ziel (aus der Verbindung), für die Kopfkarte
+  const [backOpen, setBackOpen] = useState(false);
   useEffect(() => setArrival(null), [trip?.dest?.id]);
+  useEffect(() => setBackOpen(false), [trip?.stopId, trip?.plan, trip?.dest?.id]);
   if (!trip) return <Plan setTrip={setTrip} />;
   const dep = arrival?.dep || trip.ts; // Echtzeit-Abfahrt aus der Verbindung, sobald bekannt
   const c = countdown(dep, now);
@@ -55,14 +59,14 @@ export default function Jump({ trip, setTrip, onHome, onReset }) {
       <TripCard line={trip.line} direction={trip.direction}
         from={shortName(trip.stopName)} dep={dep} depPlan={hhmm(dep) !== trip.plan && trip.plan}
         to={trip.dest && arrival && shortName(trip.dest.name)} arr={arrival && t(arrival)} arrPlan={arrival?.rt && hhmm(arrival.rt) !== hhmm(arrival.plan) && hhmm(arrival.plan)}
-        count={!c.past && c} onReset={onReset} />
+        count={!c.past && c} onReset={onReset} onBack={trip.dest && !trip.ret ? () => setBackOpen((x) => !x) : undefined} />
 
       <Contacts trip={trip} setTrip={setTrip} />
 
       {!trip.dest && <StopSearch label="Ziel auswählen" placeholder="Wohin? (auch mit Umstieg)" onPick={(s) => setTrip({ ...trip, dest: { id: s.id, name: s.name } })} />}
 
       {trip.dest
-        ? <Journey key={`${trip.stopId}|${trip.plan}|${trip.dest.id}`} trip={trip} setTrip={setTrip} now={now} onArrival={setArrival} onClear={() => setTrip({ ...trip, dest: null, back: null })} />
+        ? <Journey key={`${trip.stopId}|${trip.plan}|${trip.dest.id}`} trip={trip} setTrip={setTrip} now={now} onArrival={setArrival} backOpen={backOpen} onCloseBack={() => setBackOpen(false)} onClear={() => setTrip({ ...trip, dest: null, back: null })} />
         : <TripStops trip={trip} now={now} onPick={(s) => setTrip({ ...trip, dest: { id: s.id, name: s.name } })} />}
 
       <NotifyHint />
@@ -110,28 +114,26 @@ function TripStops({ trip, now, onPick }) {
   );
 }
 
-// Haltestellen als Stepper: bereits befahrene oben gestapelt (antippen zum Aufklappen), danach die folgenden.
-// Start (Einstieg) steht immer oben und ist nie wählbar; zählt nicht als „gefahren“.
+// Haltestellen als Stepper: bereits befahrene (auch der Start) oben gestapelt (antippen zum Aufklappen), danach die folgenden.
+// Die letzte Haltestelle bleibt immer sichtbar.
 function StopList({ stops, now, onPick, mark }) {
   const [open, setOpen] = useState(false);
   const passed = (s) => t(s) < now - 30;
-  let e = 1; // Ende der gefahrenen Haltestellen (exklusiv), ohne Start und ohne letzte Haltestelle
+  let e = 0;
   while (e < stops.length - 1 && passed(stops[e])) e++;
-  const n = e - 1;
   const row = (s, i) => (
     <StopRow key={s.id + s.plan} s={s} now={now} passed={i < e} mark={mark?.(i)}
       onClick={onPick && i >= e ? () => onPick(s, i) : undefined} />
   );
   return (
     <ol className="stepper">
-      {row(stops[0], 0)}
-      {n > 0 && (open
-        ? <>{stops.slice(1, e).map((s, j) => row(s, 1 + j))}<li className="fold"><button type="button" onClick={() => setOpen(false)}>Gefahrene Haltestellen einklappen</button></li></>
+      {e > 0 && (open
+        ? <>{stops.slice(0, e).map((s, j) => row(s, j))}<li className="fold"><button type="button" onClick={() => setOpen(false)}>Gefahrene Haltestellen einklappen</button></li></>
         : (
           <li className="stack">
-            <i />{n > 1 && <i />}
+            <i />{e > 1 && <i />}
             <button type="button" onClick={() => setOpen(true)} aria-expanded="false">
-              <span><b>{n}</b> {n === 1 ? 'Haltestelle' : 'Haltestellen'} gefahren · bis {stops[e - 1].name}</span>
+              <span><b>{e}</b> {e === 1 ? 'Haltestelle' : 'Haltestellen'} gefahren · bis {stops[e - 1].name}</span>
             </button>
           </li>
         ))}
@@ -154,9 +156,8 @@ function StopRow({ s, onClick, mark, passed }) {
   );
 }
 
-function Journey({ trip, setTrip, now, onClear, onArrival }) {
+function Journey({ trip, setTrip, now, onClear, onArrival, backOpen, onCloseBack }) {
   const [route, setRoute] = useState(null);
-  const [showLegs, setShowLegs] = useState(false);
   const [otherFrom, setOtherFrom] = useState(false); // Rückweg von einer anderen Haltestelle planen
   const [err, setErr] = useState('');
   usePoll(() => {
@@ -176,7 +177,7 @@ function Journey({ trip, setTrip, now, onClear, onArrival }) {
   // Angekommen: vorab gewählte Rückfahrt wird der neue Sprung; der Rückweg selbst endet still (1 min nach Ankunft).
   const arrivedNow = !!end && now >= t(end);
   const over = !!end && now >= t(end) + 60;
-  useEffect(() => { if (arrivedNow && trip.back && !trip.ret) setTrip(returnTrip(trip)); }, [arrivedNow]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const next = settleArrival(trip, arrivedNow); if (next !== trip) setTrip(next); }, [arrivedNow]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (over && trip.ret) setTrip(null); }, [over]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (err && !route) return <p className="banner">Keine Verbindung gefunden ({err}).</p>;
@@ -192,13 +193,38 @@ function Journey({ trip, setTrip, now, onClear, onArrival }) {
         <button type="button" className="x" onClick={onClear} aria-label="Ziel zurücknehmen" title="Ziel zurücknehmen"><Undo /></button>
       </div>
       {!route.matched && !arrived && <p className="banner">Diese Verbindung fährt nicht mehr ({trip.line} → {trip.direction}, {trip.plan}). Plane neu, wenn du sie nicht mehr erreichst.</p>}
-      {arrived ? (
+      <Legs route={route} rides={rides} now={now} />
+      <BackChoice trip={trip} setTrip={setTrip} rides={rides} arr={t(arrival)} arrived={arrived} now={now} open={backOpen} onClose={onCloseBack} />
+    </>
+  );
+}
+
+function BackChoice({ trip, setTrip, rides, arr, arrived, now, open, onClose }) {
+  const [otherFrom, setOtherFrom] = useState(false);
+  const b = trip.back;
+  const pick = (leg, r) => {
+    const { stopId, stopName, line, direction, platform, plan, ts } = tripFromLeg(leg, null);
+    setTrip(pickReturn(trip, { stopId, stopName, line, direction, platform, plan, ts, legs: legsOfRoute(r) }, arrived));
+    onClose();
+  };
+  return (
+    <>
+      {b && !trip.ret && (
+        <>
+          <h2 className="sec">Rückfahrt</h2>
+          <div className="dest">
+            <span className="bl"><span className="line sm">{b.line}</span><span>{b.direction} · ab {shortName(b.stopName)} <b>{hhmm(b.ts)}</b>{hhmm(b.ts) !== b.plan && <s> {b.plan}</s>}</span></span>
+            <button type="button" className="x" onClick={() => setTrip({ ...trip, back: null })} aria-label="Rückfahrt zurücknehmen" title="Rückfahrt zurücknehmen"><Undo /></button>
+          </div>
+          <p className="hint">Wird nach der Ankunft automatisch dein neuer Sprung und endet, wenn du wieder in {shortName(trip.stopName)} bist.</p>
+        </>
+      )}
+      {open && (
         <>
           <h2 className="sec">{shortName(trip.dest.name)} <Arrow width="14" height="14" /> {shortName(trip.stopName)}</h2>
-          <p className="hint">Tippe die Bahn, mit der du zurückfährst – sie wird dein neuer Sprung und endet nach der Ankunft.</p>
-          {rides.slice().reverse().map((l, i) => <ReturnList key={i} from={l.stops.at(-1)} title={i > 0} home={trip.stopId} now={now} arr={t(l.stops.at(-1))}
-            onPick={(leg, r) => setTrip(tripFromLeg(leg, { id: trip.stopId, name: trip.stopName }, { invite: trip.invite || [], ret: true, legs: legsOfRoute(r) }))} />)}
-          {otherFrom
+          <p className="hint">{arrived ? 'Tippe die Bahn, mit der du zurückfährst – sie wird dein neuer Sprung.' : 'Tippe die Bahn zurück – sie wird nach der Ankunft dein neuer Sprung.'}</p>
+          {rides.slice().reverse().map((l, i) => <ReturnList key={i} from={l.stops.at(-1)} title={i > 0} home={trip.stopId} now={now} arr={i === 0 ? arr : t(l.stops.at(-1))} onPick={pick} />)}
+          {arrived && (otherFrom
             ? (
               <>
                 <h2 className="sec">Von anderer Haltestelle zurück</h2>
@@ -207,71 +233,10 @@ function Journey({ trip, setTrip, now, onClear, onArrival }) {
                 </div>
               </>
             )
-            : <button type="button" className="ghost" onClick={() => setOtherFrom(true)}>Von anderer Haltestelle zurück</button>}
-          <button type="button" className="ghost" onClick={() => setShowLegs((x) => !x)}>{showLegs ? 'Verlauf ausblenden' : 'Verlauf anzeigen'}</button>
-          {showLegs && <Legs route={route} rides={rides} now={now} />}
-        </>
-      ) : (
-        <>
-          <Legs route={route} rides={rides} now={now} />
-          {!trip.ret && <BackPicker trip={trip} setTrip={setTrip} arr={t(arrival)} now={now} />}
+            : <button type="button" className="ghost" onClick={() => setOtherFrom(true)}>Von anderer Haltestelle zurück</button>)}
+          <button type="button" className="ghost" onClick={onClose}>Schließen</button>
         </>
       )}
-    </>
-  );
-}
-
-// Rückfahrt vorab wählen: Bahnen vom Ziel zurück zum Start ab einer frei wählbaren Zeit (frühestens Ankunft).
-function BackPicker({ trip, setTrip, arr, now }) {
-  const [open, setOpen] = useState(false);
-  const [time, setTime] = useState(() => hhmm(arr));
-  const [routes, setRoutes] = useState(null);
-  const from = Math.max(/^\d\d:\d\d$/.test(time) ? nextAt(time) : arr, arr);
-  useEffect(() => {
-    if (!open || trip.back) return;
-    let live = true;
-    setRoutes(null);
-    const tm = setTimeout(() => api('/route', { from: trip.dest.id, to: trip.stopId, t: from })
-      .then((d) => live && setRoutes(d.routes.filter((r) => ridesOf(r).length && routeDep(r) >= from - 60).slice(0, 6)))
-      .catch(() => live && setRoutes([])), 400);
-    return () => { live = false; clearTimeout(tm); };
-  }, [open, from, trip.dest.id, trip.stopId, !!trip.back]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const b = trip.back;
-  if (b) {
-    return (
-      <>
-        <h2 className="sec">Rückfahrt</h2>
-        <div className="dest">
-          <span className="bl"><span className="line sm">{b.line}</span><span>{b.direction} · ab {shortName(b.stopName)} <b>{hhmm(b.ts)}</b>{hhmm(b.ts) !== b.plan && <s> {b.plan}</s>}</span></span>
-          <button type="button" className="x" onClick={() => setTrip({ ...trip, back: null })} aria-label="Rückfahrt zurücknehmen" title="Rückfahrt zurücknehmen"><Undo /></button>
-        </div>
-        <p className="hint">Wird nach der Ankunft automatisch dein neuer Sprung und endet, wenn du wieder in {shortName(trip.stopName)} bist.</p>
-      </>
-    );
-  }
-  if (!open) return <button type="button" className="ghost" onClick={() => setOpen(true)}>Rückfahrt vorab wählen</button>;
-  return (
-    <>
-      <h2 className="sec">Rückfahrt wählen</h2>
-      <div className="box backpick">
-        <label className="field">
-          <span>Abfahrt frühestens (Ankunft {hhmm(arr)})</span>
-          <input type="time" value={time} onChange={(e) => setTime(e.target.value)} />
-        </label>
-        {!routes && <p className="hint">Suche Bahnen zurück nach {shortName(trip.stopName)} …</p>}
-        {routes && !routes.length && <p className="hint">Keine Rückfahrt gefunden.</p>}
-        {routes?.length > 0 && (
-          <ul className="cards compact">
-            {routes.map((r, i) => {
-              const l = ridesOf(r)[0];
-              const { stopId, stopName, line, direction, platform, plan, ts } = tripFromLeg(l, null);
-              return <RouteCard key={i} r={r} now={now} onClick={() => setTrip({ ...trip, back: { stopId, stopName, line, direction, platform, plan, ts, legs: legsOfRoute(r) } })} />;
-            })}
-          </ul>
-        )}
-        <button type="button" className="ghost" onClick={() => setOpen(false)}>Abbrechen</button>
-      </div>
     </>
   );
 }
@@ -296,12 +261,12 @@ function ReturnList({ from, title, home, now, arr, onPick }) {
     api('/route', { from: from.id, to: home, t: Math.floor(Math.max(arr, Date.now() / 1000)) })
       .then((d) => setRoutes(d.routes)).catch(() => setRoutes((r) => r || []));
   }, [from.id, home], { at: [10], stale: 60 });
-  return <div className="ret">{title && <h3>ab {from.name}</h3>}<ReturnRows routes={routes} now={now} onPick={onPick} /></div>;
+  return <div className="ret">{title && <h3>ab {from.name}</h3>}<ReturnRows routes={routes} now={now} min={arr} onPick={onPick} /></div>;
 }
 
-function ReturnRows({ routes, now, onPick }) {
+function ReturnRows({ routes, now, min, onPick }) {
   if (!routes) return <p className="hint">Lade Rückfahrten …</p>;
-  const list = routes.map((r) => ({ r, l: r.legs.find((x) => x.type === 'ride') })).filter(({ l }) => l && t(l.stops[0]) > now - 20).slice(0, 4);
+  const list = routes.map((r) => ({ r, l: r.legs.find((x) => x.type === 'ride') })).filter(({ l }) => l && t(l.stops[0]) > Math.max(now, min) - 20).slice(0, 4);
   if (!list.length) return <p className="hint">Keine Rückfahrt gefunden.</p>;
   return (
     <ul className="cards compact">

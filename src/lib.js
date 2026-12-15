@@ -178,13 +178,6 @@ export function tripFromLeg(l, dest, extra = {}) {
   };
 }
 
-// Rückweg: die vorab gewählte Rückfahrt (trip.back) wird nach der Ankunft zum neuen Sprung, Ziel = Start.
-// selectedAt bleibt gleich, damit App und Worker denselben Sprung erzeugen (Benachrichtigungsstand bleibt).
-export const returnTrip = (trip) => ({
-  ...trip.back, selectedAt: trip.selectedAt, dest: { id: trip.stopId, name: trip.stopName },
-  invite: trip.invite || [], countdown: true, ret: true,
-});
-
 // "HH:MM" (Köln) → nächster solcher Zeitpunkt ab jetzt (heute oder morgen), Unix-Sekunden.
 const berlinClock = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
 export function nextAt(hm, now = nowS()) {
