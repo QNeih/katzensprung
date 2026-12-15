@@ -55,3 +55,24 @@ export function followConnection(routes, trip) {
   const route = nextRide(routes, trip);
   return { route, running: false, live: !!route };
 }
+
+const ARR_OFFSETS = [0, 60, 600];
+
+export const connectionQueries = (trip, startTs) => {
+  const stored = cleanLegs(trip.legs);
+  if (!stored) return [{ t: startTs, arr: false }];
+  const arrival = stored.at(-1).arr;
+  return [{ t: stored[0].dep - 60, arr: false }, ...ARR_OFFSETS.map((o) => ({ t: arrival + o, arr: true }))];
+};
+
+export async function findConnection(fetchRoutes, trip, startTs) {
+  let first = null;
+  for (const q of connectionQueries(trip, startTs)) {
+    let routes;
+    try { routes = await fetchRoutes(q); } catch (e) { if (!first) throw e; continue; }
+    const found = followConnection(routes, trip);
+    if (found.running) return found;
+    first = first || found;
+  }
+  return first;
+}

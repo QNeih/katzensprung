@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { followConnection, legsOfRoute } from './connection.js';
+import { findConnection, followConnection, legsOfRoute } from './connection.js';
+import arrOnly from './fixtures/connection-arrOnly.json';
+import depOnly from './fixtures/connection-depOnly.json';
+import gone from './fixtures/connection-gone.json';
 
 const T = Date.UTC(2026, 11, 15, 8, 0) / 1000;
 const stop = (id, min, rt = null) => ({ id, name: `Halt ${id}`, place: 'Köln', platform: null, plan: T + min * 60, rt: rt == null ? null : T + rt * 60 });
@@ -72,3 +75,40 @@ describe('followConnection', () => {
 function hhmmBerlin(ts) {
   return new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' }).format(new Date(ts * 1000));
 }
+
+describe('findConnection with recorded VRS answers', () => {
+  const recorded = (fx) => async ({ t, arr }) => {
+    const hit = fx.queries[`${t}|${arr ? 1 : 0}`];
+    if (!hit) throw new Error(`unrecorded query ${t}|${arr ? 1 : 0}`);
+    return hit;
+  };
+  const oldSearchTs = (fx) => Number(Object.keys(fx.queries).find((k) => k.endsWith('|0') && Number(k.split('|')[0]) < fx.trip.legs[0].dep - 60 - 100).split('|')[0]);
+
+  it('finds a picked ride that the search from five minutes before the departure did not return', async () => {
+    const old = depOnly.queries[`${oldSearchTs(depOnly)}|0`];
+    expect(followConnection(old, depOnly.trip).running).toBe(false);
+    const r = await findConnection(recorded(depOnly), depOnly.trip, oldSearchTs(depOnly));
+    expect(r.running).toBe(true);
+    expect(r.live).toBe(true);
+  });
+
+  it('finds a picked multi-leg connection that only an arrive-by search returns', async () => {
+    const r = await findConnection(recorded(arrOnly), arrOnly.trip, oldSearchTs(arrOnly));
+    expect(r.running).toBe(true);
+    expect(r.route.legs.map((l) => l.line)).toEqual(arrOnly.trip.legs.map((l) => l.line));
+  });
+
+  it('reports a connection that no search returns as gone and keeps the stored one', async () => {
+    const r = await findConnection(recorded(gone), gone.trip, oldSearchTs(gone));
+    expect(r.running).toBe(false);
+    expect(r.live).toBe(false);
+    expect(r.route.legs[0].line).toBe(gone.trip.legs[0].line);
+  });
+
+  it('uses one search for a trip without stored legs', async () => {
+    const calls = [];
+    const trip = { stopId: 'de:05315:1', line: '5', plan: '08:00', ts: T, dest: { id: 'de:05315:3' } };
+    await findConnection(async (q) => { calls.push(q); return [oneTransfer()]; }, trip, T - 300);
+    expect(calls).toEqual([{ t: T - 300, arr: false }]);
+  });
+});

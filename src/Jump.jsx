@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, countdown, hhmm, shortName, tripFromLeg, useAuth, useNow, usePoll } from './lib.js';
 import { pickReturn, settleArrival, withDestination } from './arrival.js';
-import { followConnection, legsOfRoute } from './connection.js';
+import { findConnection, followConnection, legsOfRoute } from './connection.js';
 import StopSearch from './StopSearch.jsx';
 import { collapsedCount } from './stops.js';
 import Plan, { Planner } from './Plan.jsx';
@@ -159,9 +159,8 @@ function Journey({ trip, setTrip, now, onClear, onArrival, backOpen, onCloseBack
   const [route, setRoute] = useState(null);
   const [err, setErr] = useState('');
   usePoll(() => {
-    api('/route', { from: trip.stopId, to: trip.dest.id, t: searchTs(trip) })
-      .then((d) => {
-        const { route: r, running } = followConnection(d.routes, trip);
+    findConnection(({ t, arr }) => api('/route', { from: trip.stopId, to: trip.dest.id, t, arr: arr ? 1 : null }).then((d) => d.routes), trip, searchTs(trip))
+      .then(({ route: r, running }) => {
         if (!r) throw new Error('Keine passende Verbindung');
         setRoute({ ...r, matched: running }); setErr('');
       })

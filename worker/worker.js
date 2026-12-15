@@ -25,7 +25,7 @@
 // Jede JSON-Antwort enthält `now` (Serverzeit in Unix-Sekunden), damit die App eine falsch gehende Handyuhr ausgleicht.
 
 import { arrivalStep } from '../src/arrival.js';
-import { cleanLegs, followConnection } from '../src/connection.js';
+import { cleanLegs, findConnection } from '../src/connection.js';
 
 const LEGACY = new Set(['c7b9e206e5a96d00ddc7b174b3c8b621', '261a26437a2829b18f972a268b25c598']);
 const IFOPT = /^de:\d{5}:\d{1,6}$/;
@@ -490,8 +490,7 @@ function planTs(trip) {
 const t = (s) => s.rt ?? s.plan;
 
 async function tripRoute(trip, dep) {
-  const routes = await route(trip.stopId, trip.dest.id, Math.min(planTs(trip), dep || trip.ts) - 300, false);
-  return followConnection(routes, trip);
+  return findConnection(({ t, arr }) => route(trip.stopId, trip.dest.id, t, arr), trip, Math.min(planTs(trip), dep || trip.ts) - 300);
 }
 
 // Mitverfolgen: was ein eingeladener Kontakt nach dem Antippen einer Benachrichtigung sieht (nur lesen).
