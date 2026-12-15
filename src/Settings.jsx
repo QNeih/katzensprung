@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, disablePush, enablePush, GOOGLE_CLIENT_ID, pushState, setAuth, useAuth } from './lib.js';
+import { api, disablePush, enablePush, GOOGLE_CLIENT_ID, pushState, setAuth, signOut, useAuth } from './lib.js';
 
 export const ACCENTS = [
   { id: 'red', label: 'Rot' },
@@ -18,7 +18,7 @@ export default function Settings({ settings, setSettings }) {
         {auth && (
           <span className="me">
             {auth.user.picture && <img src={auth.user.picture} alt={auth.user.name} title={auth.user.email} referrerPolicy="no-referrer" />}
-            <button type="button" className="link" onClick={() => { disablePush().catch(() => {}); setAuth(null); }}>Abmelden</button>
+            <button type="button" className="link" onClick={signOut}>Abmelden</button>
           </span>
         )}
       </div>

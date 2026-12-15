@@ -29,6 +29,8 @@ Web Push vom Worker (Cron jede Minute), für angemeldete Nutzer mit aktivierten 
 
 iPhone: nur als installierte App (Zum Home-Bildschirm, ab iOS 16.4).
 
+Der Schalter „Auf diesem Gerät“ zeigt das echte Push-Abo des Browsers. Beim Abmelden bleibt das Abo erhalten, nur die Zeile beim Worker wird (mit dem noch gültigen Token) entfernt; abgemeldet kommt nichts an. Beim Anmelden und beim Start wird ein vorhandenes Abo automatisch wieder beim Worker eingetragen (auch nach einem Abo-Wechsel durch den Push-Dienst).
+
 ## Daten
 
 Alles über den Cloudflare Worker `https://monitor.qneih.workers.dev` (Quelle: `worker/worker.js`), der die offene, aber undokumentierte VRS-Fahrplanauskunft liest und mit CORS weitergibt:
