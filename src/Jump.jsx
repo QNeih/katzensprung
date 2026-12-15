@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, countdown, hhmm, shortName, tripFromLeg, useAuth, useNow, usePoll } from './lib.js';
-import { pickReturn, settleArrival } from './arrival.js';
+import { pickReturn, settleArrival, withDestination } from './arrival.js';
 import { followConnection, legsOfRoute } from './connection.js';
 import StopSearch from './StopSearch.jsx';
 import { collapsedCount } from './stops.js';
@@ -20,7 +20,7 @@ export function planTs(trip) {
 // Suchzeit für Verbindungen: etwas vor Plan/Echtzeit, sonst fehlt die Fahrt, wenn sie früh abfährt.
 const searchTs = (trip) => Math.min(planTs(trip), trip.ts) - 300;
 
-const match = (routes, trip) => followConnection(routes, trip).route;
+const match = (routes, trip) => { const f = followConnection(routes, trip); return f.running ? f.route : null; };
 
 const t = (s) => s.rt ?? s.plan;
 
@@ -54,23 +54,25 @@ export default function Jump({ trip, setTrip, onHome, onReset }) {
   if (!trip) return <Plan setTrip={setTrip} />;
   const dep = arrival?.dep || trip.ts; // Echtzeit-Abfahrt aus der Verbindung, sobald bekannt
   const c = countdown(dep, now);
+  const finished = !!arrival && now >= t(arrival);
+  const pickDest = (s) => setTrip(withDestination(trip, { id: s.id, name: s.name }));
   return (
     <section className="page">
       {trip.ret && <h2 className="sec">Rückweg</h2>}
       <TripCard line={trip.line} direction={trip.direction}
         from={shortName(trip.stopName)} dep={dep} depPlan={hhmm(dep) !== trip.plan && trip.plan}
         to={trip.dest && arrival && shortName(trip.dest.name)} arr={arrival && t(arrival)} arrPlan={arrival?.rt && hhmm(arrival.rt) !== hhmm(arrival.plan) && hhmm(arrival.plan)}
-        count={!c.past && c} onReset={onReset} onBack={trip.dest && !trip.ret ? () => setBackOpen((x) => !x) : undefined} />
+        count={!c.past && c} onReset={onReset} onBack={trip.dest && !trip.ret && arrival ? () => setBackOpen((x) => !x) : undefined} />
 
-      <Contacts trip={trip} setTrip={setTrip} />
+      {!finished && <Contacts trip={trip} setTrip={setTrip} />}
 
-      {!trip.dest && <StopSearch label="Ziel auswählen" placeholder="Wohin? (auch mit Umstieg)" onPick={(s) => setTrip({ ...trip, dest: { id: s.id, name: s.name } })} />}
+      {!trip.dest && <StopSearch label="Ziel auswählen" placeholder="Wohin? (auch mit Umstieg)" onPick={pickDest} />}
 
       {trip.dest
-        ? <Journey key={`${trip.stopId}|${trip.plan}|${trip.dest.id}`} trip={trip} setTrip={setTrip} now={now} onArrival={setArrival} backOpen={backOpen} onCloseBack={() => setBackOpen(false)} onClear={() => setTrip({ ...trip, dest: null, back: null })} />
-        : <TripStops trip={trip} now={now} onPick={(s) => setTrip({ ...trip, dest: { id: s.id, name: s.name } })} />}
+        ? <Journey key={`${trip.stopId}|${trip.plan}|${trip.dest.id}`} trip={trip} setTrip={setTrip} now={now} onArrival={setArrival} backOpen={backOpen} onCloseBack={() => setBackOpen(false)} onClear={() => setTrip(withDestination(trip, null))} />
+        : <TripStops trip={trip} now={now} onPick={pickDest} />}
 
-      <NotifyHint />
+      {!finished && <NotifyHint />}
     </section>
   );
 }
@@ -115,13 +117,11 @@ function TripStops({ trip, now, onPick }) {
   );
 }
 
-// Haltestellen als Stepper: bereits befahrene (auch der Start) oben gestapelt (antippen zum Aufklappen), danach die folgenden.
-// Die letzte Haltestelle bleibt immer sichtbar.
 function StopList({ stops, now, onPick, mark, arrived }) {
   const [open, setOpen] = useState(false);
   const e = collapsedCount(stops.map(t), now, !!arrived);
   const row = (s, i) => (
-    <StopRow key={s.id + s.plan} s={s} now={now} passed={i < e} mark={mark?.(i)}
+    <StopRow key={s.id + s.plan} s={s} now={now} passed={i < e} mark={mark?.(i, stops.length)}
       onClick={onPick && i >= e ? () => onPick(s, i) : undefined} />
   );
   return (
@@ -157,27 +157,25 @@ function StopRow({ s, onClick, mark, passed }) {
 
 function Journey({ trip, setTrip, now, onClear, onArrival, backOpen, onCloseBack }) {
   const [route, setRoute] = useState(null);
-  const [otherFrom, setOtherFrom] = useState(false); // Rückweg von einer anderen Haltestelle planen
   const [err, setErr] = useState('');
   usePoll(() => {
     api('/route', { from: trip.stopId, to: trip.dest.id, t: searchTs(trip) })
       .then((d) => {
         const { route: r, running } = followConnection(d.routes, trip);
-        if (!r) throw new Error('Diese Verbindung fährt nicht mehr');
+        if (!r) throw new Error('Keine passende Verbindung');
         setRoute({ ...r, matched: running }); setErr('');
       })
       .catch((e) => setErr(e.message));
   }, [trip.stopId, trip.dest.id, trip.plan, trip.legs], { at: [5, 35] });
-  useEffect(() => { if (route?.matched && !trip.legs) setTrip({ ...trip, legs: legsOfRoute(route) }); }, [route?.matched, !!trip.legs]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (route?.matched && !trip.legs) setTrip({ ...trip, legs: legsOfRoute(route) }); }, [route?.matched, !!trip.legs]);
 
   const ridesAll = route?.legs.filter((l) => l.type === 'ride');
   const end = ridesAll?.at(-1)?.stops.at(-1), start = route?.matched ? ridesAll[0].stops[0] : null;
-  useEffect(() => { onArrival(end ? { plan: end.plan, rt: end.rt, dep: start ? t(start) : null } : null); }, [end?.plan, end?.rt, start && t(start)]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Angekommen: vorab gewählte Rückfahrt wird der neue Sprung; der Rückweg selbst endet still (1 min nach Ankunft).
+  useEffect(() => { onArrival(end ? { plan: end.plan, rt: end.rt, dep: start ? t(start) : null } : null); }, [end?.plan, end?.rt, start && t(start)]);
   const arrivedNow = !!end && now >= t(end);
   const over = !!end && now >= t(end) + 60;
-  useEffect(() => { const next = settleArrival(trip, arrivedNow); if (next !== trip) setTrip(next); }, [arrivedNow]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (over && trip.ret) setTrip(null); }, [over]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { const next = settleArrival(trip, arrivedNow); if (next !== trip) setTrip(next); }, [arrivedNow]);
+  useEffect(() => { if (over && trip.ret) setTrip(null); }, [over]);
 
   if (err && !route) return <p className="banner">Keine Verbindung gefunden ({err}).</p>;
   if (!route) return <p className="hint pad">Suche Verbindung nach {shortName(trip.dest.name)} …</p>;
@@ -191,7 +189,9 @@ function Journey({ trip, setTrip, now, onClear, onArrival, backOpen, onCloseBack
         <span>Ziel <b>{shortName(trip.dest.name)}</b> · {arrived ? 'angekommen' : 'an'} {hhmm(t(arrival))}{rides.length > 1 && ` · ${rides.length - 1}× umsteigen`}</span>
         <button type="button" className="x" onClick={onClear} aria-label="Ziel zurücknehmen" title="Ziel zurücknehmen"><Undo /></button>
       </div>
-      {!route.matched && !arrived && <p className="banner">Diese Verbindung fährt nicht mehr ({trip.line} → {trip.direction}, {trip.plan}). Plane neu, wenn du sie nicht mehr erreichst.</p>}
+      {!route.matched && !arrived && (trip.legs
+        ? <p className="banner">Diese Verbindung fährt nicht mehr ({trip.line} → {trip.direction}, {trip.plan}). Plane neu, wenn du sie nicht mehr erreichst.</p>
+        : <p className="banner">{shortName(trip.dest.name)} erreichst du nicht mit der gewählten Fahrt ({trip.line} → {trip.direction}, {trip.plan}). Das ist die nächste passende Verbindung.</p>)}
       <Legs route={route} rides={rides} now={now} arrived={arrived} />
       <BackChoice trip={trip} setTrip={setTrip} rides={rides} arr={t(arrival)} arrived={arrived} now={now} open={backOpen} onClose={onCloseBack} />
     </>
@@ -241,6 +241,13 @@ function BackChoice({ trip, setTrip, rides, arr, arrived, now, open, onClose }) 
 }
 
 function Legs({ route, rides, now, arrived }) {
+  if (arrived && rides.length > 1) {
+    return (
+      <div className="leg">
+        <StopList stops={rides.flatMap((l) => l.stops)} now={now} arrived mark={(j, n) => (j === n - 1 ? 'Ausstieg' : null)} />
+      </div>
+    );
+  }
   return route.legs.map((l, i) => l.type === 'walk'
     ? <p key={i} className="walk" aria-label="Fußweg"><Paws />{l.minutes ? ` ${l.minutes} min` : ''}</p>
     : (
