@@ -7,7 +7,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "demo-gif": "node scripts/demo-gif.mjs",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:worker": "esbuild worker/worker.js --bundle --format=esm --outfile=dist-worker/worker.js"
   },
   "dependencies": {
     "react": "^18.3.1",
@@ -15,6 +16,7 @@
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "^0.21.5",
     "gifenc": "^1.0.3",
     "playwright-core": "^1.65.2",
     "pngjs": "^7.0.0",
