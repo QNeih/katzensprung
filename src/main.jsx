@@ -6,7 +6,7 @@ import Settings from './Settings.jsx';
 import Follow from './Follow.jsx';
 import Bubble from './Bubble.jsx';
 import { GearCat, HomeCat, JumpCat } from './icons.jsx';
-import { applyUpdate, nowS, recordDest, syncTrip, useStored, useUpdate } from './lib.js';
+import { applyUpdate, nowS, recordDest, registerExistingPush, syncTrip, useAuth, useStored, useUpdate } from './lib.js';
 import './styles.css';
 
 function App() {
@@ -20,13 +20,15 @@ function App() {
   useEffect(() => { if (settings.v !== 2) setSettings((s) => ({ ...s, dark: true, v: 2 })); }, [settings.v, setSettings]);
   // Fahrt eines Kontakts mitverfolgen (aus dessen Benachrichtigung: ?follow=<email>)
   const [follow, setFollow] = useState(null);
+  const token = useAuth()?.token;
+  useEffect(() => { if (token) registerExistingPush(); }, [token]);
   // Tab aus einer angetippten Benachrichtigung (?tab=jump oder Nachricht vom Service Worker).
   useEffect(() => {
     const sp = new URLSearchParams(location.search), q = sp.get('tab'), fo = sp.get('follow');
     if (q) setTab(q);
     if (fo) setFollow(fo);
     if (q || fo) history.replaceState(null, '', location.pathname);
-    const f = (e) => { if (e.data?.follow) setFollow(e.data.follow); else if (e.data?.tab) setTab(e.data.tab); };
+    const f = (e) => { if (e.data?.pushChanged) registerExistingPush(); else if (e.data?.follow) setFollow(e.data.follow); else if (e.data?.tab) setTab(e.data.tab); };
     navigator.serviceWorker?.addEventListener('message', f);
     return () => navigator.serviceWorker?.removeEventListener('message', f);
   }, [setTab]);

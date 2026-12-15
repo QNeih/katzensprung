@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { api, countdown, hhmm, nextAt, nowS, ridesOf, routeArr, routeDep, shortName, tOf, topDests, tripFromLeg, useNow, useStored } from './lib.js';
+import { legsOfRoute } from './connection.js';
 import StopSearch from './StopSearch.jsx';
 import { Paws, Undo } from './icons.jsx';
 
@@ -194,7 +195,7 @@ export function Planner({ setTrip, fixedDest, back = false, invite = [], onCance
           {shown?.length > 0 && (
             <ul className={`cards${back ? ' compact' : ''}`}>
               {shown.map((r, i) => (
-                <RouteCard key={i} r={r} now={now} onClick={() => setTrip(tripFromLeg(ridesOf(r)[0], dest, back ? { ret: true, invite } : {}))} />
+                <RouteCard key={i} r={r} now={now} onClick={() => setTrip(tripFromLeg(ridesOf(r)[0], dest, { legs: legsOfRoute(r), ...(back ? { ret: true, invite } : {}) }))} />
               ))}
             </ul>
           )}

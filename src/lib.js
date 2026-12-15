@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { hhmm } from './connection.js';
 
 export const API = 'https://monitor.qneih.workers.dev';
 
@@ -29,10 +30,9 @@ export async function api(path, params = {}, { method = 'GET', body } = {}) {
   return d;
 }
 
-const hm = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' });
 const dayFmt = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', weekday: 'short', day: '2-digit', month: '2-digit' });
 // Uhrzeit abgeschnitten auf die Minute (wie die Tafel); der Countdown rechnet sekundengenau mit derselben Zahl.
-export const hhmm = (ts) => (ts ? hm.format(new Date(Math.floor(ts / 60) * 60000)) : '–');
+export { hhmm };
 export const day = (ts) => dayFmt.format(new Date(ts * 1000));
 
 // Countdown bis ts: mit Sekunden (m:ss) nur für die nächste Abfahrt, sonst ganze Minuten.
@@ -134,9 +134,16 @@ export const pushSupported = () => 'serviceWorker' in navigator && 'PushManager'
 export async function pushState() {
   if (!pushSupported()) return 'unsupported';
   if (Notification.permission === 'denied') return 'denied';
-  const reg = await navigator.serviceWorker.getRegistration();
-  const sub = reg && (await reg.pushManager.getSubscription());
+  const sub = await currentSubscription();
   return sub ? 'on' : 'off';
+}
+
+async function currentSubscription() {
+  const sw = navigator.serviceWorker;
+  let timer;
+  const reg = (await sw.getRegistration()) || (await Promise.race([sw.ready, new Promise((r) => { timer = setTimeout(r, 4000); })]));
+  clearTimeout(timer);
+  return reg ? reg.pushManager.getSubscription() : null;
 }
 
 export async function enablePush() {
@@ -148,11 +155,25 @@ export async function enablePush() {
 }
 
 export async function disablePush() {
-  const reg = await navigator.serviceWorker.getRegistration();
-  const sub = reg && (await reg.pushManager.getSubscription());
+  const sub = await currentSubscription();
   if (!sub) return;
   await api('/push', {}, { method: 'DELETE', body: { endpoint: sub.endpoint } }).catch(() => {});
   await sub.unsubscribe();
+}
+
+export async function registerExistingPush() {
+  if (!getAuth()?.token || !pushSupported()) return;
+  const sub = await currentSubscription();
+  if (!sub) return;
+  await api('/push', {}, { method: 'POST', body: { subscription: sub.toJSON() } }).catch(() => {});
+}
+
+export async function signOut() {
+  if (pushSupported()) {
+    const sub = await currentSubscription().catch(() => null);
+    if (sub) await api('/push', {}, { method: 'DELETE', body: { endpoint: sub.endpoint } });
+  }
+  setAuth(null);
 }
 
 // Laufenden Sprung an den Worker melden (für die Benachrichtigungen). Ohne Anmeldung: nichts.
@@ -177,13 +198,6 @@ export function tripFromLeg(l, dest, extra = {}) {
     plan: hhmm(s.plan), ts: tOf(s), selectedAt: Math.floor(nowS()), dest, countdown: true, invite: [], ...extra,
   };
 }
-
-// Rückweg: die vorab gewählte Rückfahrt (trip.back) wird nach der Ankunft zum neuen Sprung, Ziel = Start.
-// selectedAt bleibt gleich, damit App und Worker denselben Sprung erzeugen (Benachrichtigungsstand bleibt).
-export const returnTrip = (trip) => ({
-  ...trip.back, selectedAt: trip.selectedAt, dest: { id: trip.stopId, name: trip.stopName },
-  invite: trip.invite || [], countdown: true, ret: true,
-});
 
 // "HH:MM" (Köln) → nächster solcher Zeitpunkt ab jetzt (heute oder morgen), Unix-Sekunden.
 const berlinClock = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });

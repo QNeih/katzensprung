@@ -17,17 +17,19 @@ PWA für Live-Abfahrten im KVB-Netz (Köln). React + Vite, deployt über GitHub 
 ## Tabs
 
 - **Haltestelle** (Katze mit Dach): eigene Haltestellen in Köln, anfangs leer, im Gerät gespeichert; Reihenfolge (↑/↓) = Priorität beim Planen. Daneben der Richtungsumschalter (nach Gleis: Alle → Gleis 1 → Gleis 2 …). Abfahrten als Karten: Echtzeit groß, bei Verspätung die Fahrplanzeit durchgestrichen, Countdown in Minuten und Sekunden. Tippen wählt die Fahrt.
-- **Sprung** (springende Katze): ohne laufenden Sprung **planen**: Von (Haus-Haltestellen als Chips an/aus, je Ziel gemerkt, sonst die zuletzt gewählte Auswahl, plus „Andere …“, die man ins Haus übernehmen kann) + Ziel (Karte antippen = zurücksetzen) + Wann (Chips „Jetzt“ = Standard, „Abfahrt ab …“, „Ankunft bis …“; die beiden öffnen direkt die Uhrzeit-Auswahl; schafft keine Bahn die Ankunftszeit, die früheste Ankunft) → (dieselbe Bahn ab mehreren Haltestellen nur einmal, ab der oberen im Haus; Karten mit Fahrtdauer; sortiert nach spätester Abfahrt bzw. frühester Ankunft oder wenigsten Umstiegen); Unter „Wohin?“ die 3 häufigsten Ziele als Chips (Häufigkeit mit 14 Tagen Halbwertszeit, ohne Haus-Haltestellen, nur im Gerät). Antippen startet den Sprung. Alternativ im Haus eine Bahn antippen. Laufender Sprung: Haltestellen der Fahrt, Ziel antippen oder frei eingeben (auch mit Umstieg). **Rückfahrt** vorab wählen, nach der Ankunft antippen oder „Von anderer Haltestelle zurück“ planen: sie wird der neue Sprung (Ziel = Start) und endet still nach der Ankunft. Kopfkarte bleibt beim Scrollen oben; ↶ darauf beendet den Sprung (6 s „Rückgängig“). Kontakte einladen als Zeile über den Haltestellen. Setzt sich nach spätestens 48 h selbst zurück.
+- **Sprung** (springende Katze): ohne laufenden Sprung **planen**: Von (Haus-Haltestellen als Chips an/aus, je Ziel gemerkt, sonst die zuletzt gewählte Auswahl, plus „Andere …“, die man ins Haus übernehmen kann) + Ziel (Karte antippen = zurücksetzen) + Wann (Chips „Jetzt“ = Standard, „Abfahrt ab …“, „Ankunft bis …“; die beiden öffnen direkt die Uhrzeit-Auswahl; schafft keine Bahn die Ankunftszeit, die früheste Ankunft) → (dieselbe Bahn ab mehreren Haltestellen nur einmal, ab der oberen im Haus; Karten mit Fahrtdauer; sortiert nach spätester Abfahrt bzw. frühester Ankunft oder wenigsten Umstiegen); Unter „Wohin?“ die 3 häufigsten Ziele als Chips (Häufigkeit mit 14 Tagen Halbwertszeit, ohne Haus-Haltestellen, nur im Gerät). Antippen startet den Sprung. Alternativ im Haus eine Bahn antippen. Laufender Sprung: Haltestellen der Fahrt (die gewählte Verbindung wird mit allen Fahrten und Umstiegen gespeichert und genau so verfolgt, nie durch eine andere ersetzt; fehlt sie im Fahrplan, bleibt sie sichtbar mit dem Hinweis „fährt nicht mehr“), Ziel antippen oder frei eingeben (auch mit Umstieg). Kein Rückweg ungefragt: Der Knopf **Rückweg** in der Kopfkarte (vor und nach der Ankunft) öffnet die Bahnen zurück vom Ziel (Schließen ändert nichts). Vorab gewählt wird die Bahn nach der Ankunft der neue Sprung (Ziel = Start), nach der Ankunft startet sie sofort (auch „Von anderer Haltestelle zurück“) und endet still nach der Ankunft. Nach der Ankunft ohne gewählten Rückweg zeigt der Tab nur die Fahrt (Kopfkarte, gefahrene Haltestellen mit Start gestapelt, Ziel).  Kopfkarte bleibt beim Scrollen oben; ↶ darauf beendet den Sprung (6 s „Rückgängig“). Kontakte einladen als Zeile über den Haltestellen. Setzt sich nach spätestens 48 h selbst zurück.
 - **Einstellungen** (Katze mit Zahnrad): Akzentfarbe (Pastell: Rot, Grün, Blau, Lila), dunkles Design (Standard), Google-Login, Benachrichtigungen auf diesem Gerät, Kontakte per E-Mail.
 
 ## Benachrichtigungen
 
 Web Push vom Worker (Cron jede Minute), für angemeldete Nutzer mit aktivierten Benachrichtigungen:
 
-- an mich: Countdown ab 30 min vor der Abfahrt (Android: jede Minute still ersetzt, Zahl auch als App-Badge; iPhone ersetzt nicht und will zu jedem Push eine Nachricht: nur bei 10, 5 und 2 min und bei 2+ min Verschiebung), Umsteigen, gleich aussteigen (2 min vorher), angekommen mit der nächsten (oder vorab gewählten) Bahn zurück; der Rückweg endet ohne Nachricht an mich;
+- an mich: Countdown ab 30 min vor der Abfahrt (Android: jede Minute still ersetzt, Zahl auch als App-Badge; iPhone ersetzt nicht und will zu jedem Push eine Nachricht: nur bei 10, 5 und 2 min und bei 2+ min Verschiebung), Umsteigen, gleich aussteigen (2 min vorher), kein „Angekommen … Zurück“; ein vorab gewählter Rückweg startet still bei der Ankunft; der Rückweg endet ohne Nachricht an mich;
 - an eingeladene Kontakte (im Sprung angehakt, müssen die App installiert und sich mit derselben E-Mail angemeldet haben): losgefahren, neue Ankunftszeit (ab 3 min Abweichung), angekommen, zurück. Beim Einladen sofort „… plant eine Fahrt“. Antippen öffnet „Mitverfolgen“: die Fahrt nur zum Ansehen, aktualisiert sich selbst. Solange ein Kontakt unterwegs ist, zeigt die App eine verschiebbare Blase (Initiale + Ankunft), die am Rand einrastet.
 
 iPhone: nur als installierte App (Zum Home-Bildschirm, ab iOS 16.4).
+
+Der Schalter „Auf diesem Gerät“ zeigt das echte Push-Abo des Browsers. Beim Abmelden bleibt das Abo erhalten, nur die Zeile beim Worker wird (mit dem noch gültigen Token) entfernt; abgemeldet kommt nichts an. Beim Anmelden und beim Start wird ein vorhandenes Abo automatisch wieder beim Worker eingetragen (auch nach einem Abo-Wechsel durch den Push-Dienst).
 
 ## Daten
 
@@ -49,13 +51,14 @@ Jede Antwort enthält `now` (Serverzeit), damit die App eine falsch gehende Hand
 
 Bekannte Eigenheiten: VRS liefert abwechselnd zwei leicht verschiedene Datenstände; die App lässt eine einmal gesehene Echtzeit nicht wieder verschwinden. Ändert VRS sein HTML, bricht `/route` (Parser in `parseRoutes`).
 
-Worker deployen: `worker/worker.js` als Modul-Worker `monitor` hochladen (Cloudflare-Dashboard, Wrangler oder API). Bindings: `DB` (D1 `monitor`), `VAPID_PUBLIC`, `GOOGLE_CLIENT_ID` (Klartext), `VAPID_PRIVATE`, `SESSION_SECRET` (Secrets); Cron `* * * * *`.
+Worker deployen: `npm run build:worker` ausführen und `dist-worker/worker.js` (das Bundle mit den gemeinsamen Modulen aus `src/`) als Modul-Worker `monitor` hochladen (Cloudflare-Dashboard, Wrangler oder API). Bindings: `DB` (D1 `monitor`), `VAPID_PUBLIC`, `GOOGLE_CLIENT_ID` (Klartext), `VAPID_PRIVATE`, `SESSION_SECRET` (Secrets); Cron `* * * * *`.
 
 ## Entwicklung
 
 ```
 npm install
 npm run dev      # http://localhost:5173
+npm test         # Vitest
 npm run build    # nach dist/
 npm run demo-gif # docs/demo.gif mit Live-Daten im installierten Chrome aufnehmen
 ```
