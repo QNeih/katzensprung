@@ -489,12 +489,9 @@ function planTs(trip) {
 }
 const t = (s) => s.rt ?? s.plan;
 
-// Die Verbindung des Sprungs: genau die gewählte (alle Fahrten und Umstiege) mit Echtzeit, nie eine andere; fehlt sie, null.
-// 5 min früher suchen: der VRS lässt Fahrten weg, die vor der Suchzeit abgefahren sind.
 async function tripRoute(trip, dep) {
   const routes = await route(trip.stopId, trip.dest.id, Math.min(planTs(trip), dep || trip.ts) - 300, false);
-  const { route: r, running } = followConnection(routes, trip);
-  return running ? r : null;
+  return followConnection(routes, trip);
 }
 
 // Mitverfolgen: was ein eingeladener Kontakt nach dem Antippen einer Benachrichtigung sieht (nur lesen).
@@ -513,8 +510,8 @@ async function follow(env, viewer, owner) {
   };
   if (trip.dest && !st.arrived) {
     try {
-      const r = await tripRoute(trip, st.dep);
-      if (r) {
+      const { route: r, live } = await tripRoute(trip, st.dep);
+      if (r && live) {
         const rides = r.legs.filter((l) => l.type === 'ride');
         out.legs = rides.map((l) => ({ line: l.line, direction: l.direction, from: l.stops[0].name, to: l.stops.at(-1).name, dep: t(l.stops[0]), arr: t(l.stops.at(-1)), arrPlan: l.stops.at(-1).plan }));
         out.arrival = t(rides.at(-1).stops.at(-1));
@@ -608,43 +605,45 @@ async function step(env, owner, trip, st) {
   }
 
   // 2. Unterwegs: Verbindung zum Ziel (Echtzeit an jedem Halt)
-  const r = await tripRoute(trip, st.dep);
+  const { route: r, live } = await tripRoute(trip, st.dep);
   if (!r) { await save(); return; }
   const rides = r.legs.filter((l) => l.type === 'ride');
   const end = rides.at(-1).stops.at(-1);
   const arr = t(end);
   const dest = short(trip.dest.name);
 
-  if (!st.toldDeparture) {
-    if (invited.length) await pushTo(env, invited, { title: `${who} ist losgefahren`, body: `${trip.line} → ${trip.direction}, Ankunft ${dest} um ${hhmm(arr)}`, tag: `trip-${owner}`, url: follow_url });
-    st.toldDeparture = true;
-    st.arrival = arr;
-  } else if (st.arrival && Math.abs(arr - st.arrival) >= 180 && n < arr) {
-    if (invited.length) await pushTo(env, invited, { title: `${who}: neue Ankunftszeit`, body: `${dest} um ${hhmm(arr)} (${arr > st.arrival ? 'später' : 'früher'} als gemeldet)`, tag: `trip-${owner}`, url: follow_url });
-    st.arrival = arr;
-  }
-
-  // Umstiege
-  // „Nächster Halt“: sobald die Bahn die Haltestelle davor erreicht hat (spätestens 1 min vor Ankunft).
-  const nextStop = (stops) => { const prev = stops.at(-2); return (prev && n >= t(prev)) || n >= t(stops.at(-1)) - 60; };
-  st.transfers = st.transfers || {};
-  for (let i = 0; i < rides.length - 1; i++) {
-    const at = rides[i].stops.at(-1), next = rides[i + 1], from = next.stops[0];
-    const key = `${at.id}|${i}`;
-    if (!st.transfers[key] && nextStop(rides[i].stops)) {
-      await pushTo(env, [owner], {
-        title: `Nächster Halt: ${at.name} – umsteigen`,
-        body: `${next.line} → ${next.direction} um ${hhmm(t(from))}${from.platform ? `, Gleis ${from.platform}` : ''}`,
-        tag: 'transfer',
-      });
-      st.transfers[key] = true;
+  if (live) {
+    if (!st.toldDeparture) {
+      if (invited.length) await pushTo(env, invited, { title: `${who} ist losgefahren`, body: `${trip.line} → ${trip.direction}, Ankunft ${dest} um ${hhmm(arr)}`, tag: `trip-${owner}`, url: follow_url });
+      st.toldDeparture = true;
+      st.arrival = arr;
+    } else if (st.arrival && Math.abs(arr - st.arrival) >= 180 && n < arr) {
+      if (invited.length) await pushTo(env, invited, { title: `${who}: neue Ankunftszeit`, body: `${dest} um ${hhmm(arr)} (${arr > st.arrival ? 'später' : 'früher'} als gemeldet)`, tag: `trip-${owner}`, url: follow_url });
+      st.arrival = arr;
     }
-  }
 
-  // Gleich aussteigen
-  if (!st.soon && nextStop(rides.at(-1).stops) && n < arr) {
-    await pushTo(env, [owner], { title: `Nächster Halt: ${end.name} – aussteigen`, body: `Ankunft ${hhmm(arr)}`, tag: 'soon' });
-    st.soon = true;
+    // Umstiege
+    // „Nächster Halt“: sobald die Bahn die Haltestelle davor erreicht hat (spätestens 1 min vor Ankunft).
+    const nextStop = (stops) => { const prev = stops.at(-2); return (prev && n >= t(prev)) || n >= t(stops.at(-1)) - 60; };
+    st.transfers = st.transfers || {};
+    for (let i = 0; i < rides.length - 1; i++) {
+      const at = rides[i].stops.at(-1), next = rides[i + 1], from = next.stops[0];
+      const key = `${at.id}|${i}`;
+      if (!st.transfers[key] && nextStop(rides[i].stops)) {
+        await pushTo(env, [owner], {
+          title: `Nächster Halt: ${at.name} – umsteigen`,
+          body: `${next.line} → ${next.direction} um ${hhmm(t(from))}${from.platform ? `, Gleis ${from.platform}` : ''}`,
+          tag: 'transfer',
+        });
+        st.transfers[key] = true;
+      }
+    }
+
+    // Gleich aussteigen
+    if (!st.soon && nextStop(rides.at(-1).stops) && n < arr) {
+      await pushTo(env, [owner], { title: `Nächster Halt: ${end.name} – aussteigen`, body: `Ankunft ${hhmm(arr)}`, tag: 'soon' });
+      st.soon = true;
+    }
   }
 
   if (n >= arr) {

@@ -1,5 +1,5 @@
 const hm = new Intl.DateTimeFormat('de-DE', { timeZone: 'Europe/Berlin', hour: '2-digit', minute: '2-digit' });
-const clock = (ts) => hm.format(new Date(Math.floor(ts / 60) * 60000));
+export const hhmm = (ts) => (ts ? hm.format(new Date(Math.floor(ts / 60) * 60000)) : '–');
 const minute = (ts) => Math.floor(ts / 60);
 
 export const ridesOf = (route) => route.legs.filter((l) => l.type === 'ride');
@@ -39,12 +39,19 @@ const sameLegs = (route, legs) => {
 
 const sameFirstRide = (route, trip) => {
   const r = ridesOf(route)[0];
-  return !!r && r.line === trip.line && r.stops[0].id === trip.stopId && clock(r.stops[0].plan) === trip.plan;
+  return !!r && r.line === trip.line && r.stops[0].id === trip.stopId && hhmm(r.stops[0].plan) === trip.plan;
 };
+
+const nextRide = (routes, trip) => routes.find((r) => { const f = ridesOf(r)[0]; return f && (f.stops[0].rt ?? f.stops[0].plan) >= trip.ts - 60; }) || routes[0] || null;
 
 export function followConnection(routes, trip) {
   const stored = cleanLegs(trip.legs);
-  const route = routes.find((r) => (stored ? sameLegs(r, stored) : sameFirstRide(r, trip))) || null;
-  if (route) return { route, running: true };
-  return { route: stored ? routeFromLegs(stored) : null, running: false };
+  if (stored) {
+    const route = routes.find((r) => sameLegs(r, stored));
+    return route ? { route, running: true, live: true } : { route: routeFromLegs(stored), running: false, live: false };
+  }
+  const exact = routes.find((r) => sameFirstRide(r, trip));
+  if (exact) return { route: exact, running: true, live: true };
+  const route = nextRide(routes, trip);
+  return { route, running: false, live: !!route };
 }

@@ -22,6 +22,8 @@ const picked = () => ({
   dest: { id: 'de:05315:3', name: 'Ziel' }, legs: legsOfRoute(oneTransfer()),
 });
 
+const legacy = () => ({ stopId: 'de:05315:1', line: '5', plan: hhmmBerlin(T), ts: T, dest: { id: 'de:05315:3', name: 'Ziel' } });
+
 describe('followConnection', () => {
   it('never swaps a picked one-transfer connection for another one', () => {
     const r = followConnection([twoTransfers, oneTransfer()], picked());
@@ -43,12 +45,27 @@ describe('followConnection', () => {
     expect(r.route.legs[1].stops.map((s) => s.id)).toEqual(['de:05315:2', 'de:05315:3']);
   });
 
-  it('matches trips stored before legs existed by their first ride, without fallback', () => {
-    const old = { stopId: 'de:05315:1', line: '5', plan: hhmmBerlin(T), ts: T, dest: { id: 'de:05315:3', name: 'Ziel' } };
-    expect(followConnection([twoTransfers], old).running).toBe(true);
-    const gone = followConnection([{ legs: [ride('7', 'X', stop('de:05315:1', 0), stop('de:05315:3', 9))] }], old);
-    expect(gone.running).toBe(false);
-    expect(gone.route).toBeNull();
+  it('matches trips stored before legs existed by their first ride', () => {
+    const r = followConnection([twoTransfers], legacy());
+    expect(r).toMatchObject({ running: true, live: true });
+  });
+
+  it('lets trips without stored legs fall back to the next ride', () => {
+    const other = { legs: [ride('7', 'X', stop('de:05315:1', 5), stop('de:05315:3', 14))] };
+    const r = followConnection([other], legacy());
+    expect(r).toMatchObject({ running: false, live: true });
+    expect(r.route).toBe(other);
+  });
+
+  it('returns no route for a legs-free trip when nothing is found', () => {
+    expect(followConnection([], legacy())).toEqual({ route: null, running: false, live: false });
+  });
+
+  it('never falls back for trips with stored legs', () => {
+    const other = { legs: [ride('7', 'X', stop('de:05315:1', 5), stop('de:05315:3', 14))] };
+    const r = followConnection([other], picked());
+    expect(r).toMatchObject({ running: false, live: false });
+    expect(r.route.legs.map((l) => l.line)).toEqual(['5', '13']);
   });
 });
 
