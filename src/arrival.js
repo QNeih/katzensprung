@@ -12,3 +12,5 @@ export function arrivalStep(trip, { who, dest, arrTime, tag, followUrl, hasInvit
   if (trip.ret) return { pushes: tell(`${who} ist zurück`), next: null, end: true };
   return { pushes: tell(`${who} ist angekommen`), next: trip.back ? returnTrip(trip) : null, end: false };
 }
+
+export const withDestination = (trip, dest) => ({ ...trip, dest, legs: null, back: null });
