@@ -56,6 +56,8 @@ export function followConnection(routes, trip) {
   return { route, running: false, live: !!route };
 }
 
+export const isUnknown = ({ live, gone }) => !live && !gone;
+
 const searchBefore = (dep) => dep - 60;
 
 async function findLegs(fetchRoutes, legs) {

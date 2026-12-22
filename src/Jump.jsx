@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, countdown, hhmm, shortName, tripFromLeg, useAuth, useNow, usePoll } from './lib.js';
 import { pickReturn, settleArrival, withDestination } from './arrival.js';
-import { findConnection, followConnection, legsOfRoute } from './connection.js';
+import { findConnection, followConnection, isUnknown, legsOfRoute } from './connection.js';
 import StopSearch from './StopSearch.jsx';
 import { collapsedCount } from './stops.js';
 import Plan, { Planner } from './Plan.jsx';
@@ -160,10 +160,10 @@ function Journey({ trip, setTrip, now, onClear, onArrival, backOpen, onCloseBack
   const [err, setErr] = useState('');
   usePoll(() => {
     findConnection(({ from = trip.stopId, to = trip.dest.id, t }) => api('/route', { from, to, t }).then((d) => d.routes), trip, searchTs(trip))
-      .then(({ route: r, running, live, gone }) => {
+      .then((found) => {
+        const { route: r, running, gone } = found;
         if (!r) throw new Error('Keine passende Verbindung');
-        const unknown = !live && !gone;
-        setRoute((shown) => (unknown && shown ? { ...shown, gone } : { ...r, matched: running, gone })); setErr('');
+        setRoute((shown) => (isUnknown(found) && shown ? { ...shown, gone } : { ...r, matched: running, gone })); setErr('');
       })
       .catch((e) => setErr(e.message));
   }, [trip.stopId, trip.dest.id, trip.plan, trip.legs], { at: [5, 35] });
