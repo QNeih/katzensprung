@@ -490,7 +490,7 @@ function planTs(trip) {
 const t = (s) => s.rt ?? s.plan;
 
 async function tripRoute(trip, dep) {
-  return findConnection(({ t, arr }) => route(trip.stopId, trip.dest.id, t, arr), trip, Math.min(planTs(trip), dep || trip.ts) - 300);
+  return findConnection(({ from = trip.stopId, to = trip.dest.id, t }) => route(from, to, t), trip, Math.min(planTs(trip), dep || trip.ts) - 300);
 }
 
 // Mitverfolgen: was ein eingeladener Kontakt nach dem Antippen einer Benachrichtigung sieht (nur lesen).
@@ -604,8 +604,9 @@ async function step(env, owner, trip, st) {
   }
 
   // 2. Unterwegs: Verbindung zum Ziel (Echtzeit an jedem Halt)
-  const { route: r, live } = await tripRoute(trip, st.dep);
-  if (!r) { await save(); return; }
+  const { route: r, live, gone } = await tripRoute(trip, st.dep);
+  const unknown = !live && !gone;
+  if (unknown) { await save(); return; }
   const rides = r.legs.filter((l) => l.type === 'ride');
   const end = rides.at(-1).stops.at(-1);
   const arr = t(end);
