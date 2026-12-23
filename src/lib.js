@@ -117,7 +117,7 @@ export function normalize(events) {
   });
 }
 
-export const shortName = (n = '') => n.replace(/,\s*Köln.*$/, '');
+export { short as shortName } from './notifications.js';
 
 export function useAuth() {
   const [a, set] = useState(getAuth);
