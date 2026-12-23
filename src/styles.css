@@ -46,6 +46,7 @@ s{color:var(--dim);font-size:.85em}
 .cards{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
 .card{width:100%;display:flex;align-items:center;gap:12px;background:var(--card);border-radius:var(--r);padding:12px 8px 12px 12px;text-align:left;box-shadow:0 1px 0 var(--line)}
 .card.gone{opacity:.5}
+.card.left{opacity:.65}
 /* Haus: Rand links immer da (unsichtbar), damit die gewählte Fahrt nichts verschiebt */
 .cards:not(.compact) .card{border:solid var(--card);border-width:0 3px;padding-left:9px;padding-right:5px}
 .cards:not(.compact) .card.sel{border-color:var(--acc-ink)}
@@ -244,4 +245,5 @@ input:focus{outline:none;border-color:var(--acc-ink)}
 .planner .dest{margin-top:0}
 .planner .search{margin:0}
 .planner .chips.freq{margin:8px 0 0}
+.planner .chips + :is(.cards,.banner,.hint){margin-top:14px}
 .planner .seg.sort{margin:20px 0 12px}

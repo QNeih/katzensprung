@@ -165,6 +165,27 @@ describe('contacts: start of the trip', () => {
   });
 });
 
+describe('picked while already on the tram', () => {
+  const leg = (to, dep, arr) => ({ line: '18', direction: 'X', from: { id: 'x', name: 'X' }, to: { id: to, name: to }, dep: at(dep), arr: at(arr) });
+  const onBoard = (extra) => trip({ selectedAt: at(12), ...extra });
+
+  it('tells contacts "ist unterwegs", not "losgefahren"', () => {
+    const { pushes } = contactStep(onBoard(), { dep: DEP }, at(30), at(12), ctx(A));
+    expect(titles(pushes)).toEqual(['Quinn ist unterwegs']);
+    expect(pushes[0].msg.body).toContain('17:30');
+  });
+
+  it('counts a change that is already behind as announced, but not the next one', () => {
+    const legs = [leg('a', 0, 8), leg('b', 10, 20), leg('c', 22, 30)];
+    expect(stateAfterEdit(null, onBoard({ legs }), null, at(12)).transfers).toEqual({ 'a|0': true });
+  });
+
+  it('still announces the change on a late tram that is past its planned arrival only', () => {
+    const late = onBoard({ ts: at(5), legs: [leg('a', 0, 8), leg('b', 14, 20)] });
+    expect(stateAfterEdit(null, late, null, at(12)).transfers).toEqual({});
+  });
+});
+
 describe('contacts: delays', () => {
   const started = () => contactStep(trip(), { dep: DEP }, at(30), at(0), ctx(A)).state;
   const check = (state, arr, min = 5) => contactStep(trip(), state, at(arr), at(min), ctx(A));

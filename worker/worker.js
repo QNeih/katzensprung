@@ -26,7 +26,7 @@
 
 import { arrivalStep } from '../src/arrival.js';
 import { cleanLegs, findConnection, isUnknown, ridesOf } from '../src/connection.js';
-import { arrivalUntold, contactStep, countdownStep, inviteStep, nextStopStep, planTs, short, stateAfterEdit } from '../src/notifications.js';
+import { arrivalUntold, contactStep, countdownStep, inviteStep, nextStopStep, pickedOnBoard, planTs, short, stateAfterEdit } from '../src/notifications.js';
 
 const LEGACY = new Set(['c7b9e206e5a96d00ddc7b174b3c8b621', '261a26437a2829b18f972a268b25c598']);
 const IFOPT = /^de:\d{5}:\d{1,6}$/;
@@ -564,7 +564,7 @@ async function step(env, row) {
   // 1. Vor der Abfahrt: Countdown in Minuten (Echtzeit aus dem Abfahrtsmonitor)
   if (!st.departed) {
     let dep = st.dep || trip.ts;
-    try {
+    if (!pickedOnBoard(trip)) try {
       const d = await departures(env, trip.stopId);
       const e = d.events.find((x) => x.line?.number === trip.line && x.line?.direction === trip.direction && x.departure?.timetable === trip.plan);
       if (e) dep = e.departure.timestamp;

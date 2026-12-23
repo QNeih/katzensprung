@@ -181,6 +181,16 @@ it('tells only the contact invited during the ride, once', async () => {
   expect(await world.put(6, both)).toEqual([]);
 });
 
+it('tells contacts once about a tram picked while already on it, without the change that is behind', async () => {
+  const world = makeWorld();
+  world.searchPage = onlyPerLeg;
+  const picked = { ...trip, selectedAt: DEP + 60 * 60 };
+  expect(await world.put(60, picked)).toEqual([]);
+  expect((await world.tick(61)).filter((to) => to === FRIEND)).toEqual([FRIEND]);
+  expect(world.state()).toMatchObject({ departed: true, dep: DEP, toldDeparture: true, transfers: { [`${id(2)}|0`]: true } });
+  expect(await world.tick(62)).toEqual([]);
+});
+
 it('tells a contact invited while the cron is running only once', async () => {
   const world = makeWorld({ stored: trip, state: onTheWay });
   world.searchPage = onlyPerLeg;
