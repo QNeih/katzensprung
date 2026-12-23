@@ -24,8 +24,17 @@ PWA für Live-Abfahrten im KVB-Netz (Köln). React + Vite, deployt über GitHub 
 
 Web Push vom Worker (Cron jede Minute), für angemeldete Nutzer mit aktivierten Benachrichtigungen:
 
-- an mich: Countdown ab 30 min vor der Abfahrt (Android: jede Minute still ersetzt, Zahl auch als App-Badge; iPhone ersetzt nicht und will zu jedem Push eine Nachricht: nur bei 10, 5 und 2 min und bei 2+ min Verschiebung), Umsteigen, gleich aussteigen (2 min vorher), kein „Angekommen … Zurück“; ein vorab gewählter Rückweg startet still bei der Ankunft; der Rückweg endet ohne Nachricht an mich;
-- an eingeladene Kontakte (im Sprung angehakt, müssen die App installiert und sich mit derselben E-Mail angemeldet haben): losgefahren, neue Ankunftszeit (ab 3 min Abweichung), angekommen, zurück. Beim Einladen sofort „… plant eine Fahrt“. Antippen öffnet „Mitverfolgen“: die Fahrt nur zum Ansehen, aktualisiert sich selbst. Solange ein Kontakt unterwegs ist, zeigt die App eine verschiebbare Blase (Initiale + Ankunft), die am Rand einrastet.
+- an mich:
+  - Countdown bis zur Abfahrt. Android: ab 10 min jede Minute still ersetzt (Zahl auch als App-Badge), einmal mit Ton bei 5 min. iPhone (ersetzt nicht und will zu jedem Push eine Nachricht): bei 5 min, danach nur, wenn sich die Abfahrt um 2+ min verschiebt. Bei höchstens 5 min bis zur Abfahrt gewählt: kein Hinweis bei 5 min.
+  - „Nächster Halt“ zum Umsteigen und Aussteigen: sobald die Bahn die Haltestelle davor erreicht hat, spätestens 2 min vor der Ankunft, nie vor der Abfahrt dieser Bahn.
+  - Kein „Angekommen“; ein vorab gewählter Rückweg startet still bei der Ankunft und endet ohne Nachricht an mich.
+- an eingeladene Kontakte (im Sprung angehakt, müssen die App installiert und sich mit derselben E-Mail angemeldet haben):
+  - genau eine Nachricht zum Start: „losgefahren“ bei der Abfahrt oder, wenn erst danach eingeladen, sofort „ist unterwegs“ mit Ankunftszeit. Eine Einladung vor der Abfahrt sendet nichts.
+  - „neue Ankunftszeit“, wenn die Ankunft mindestens 5 min später ist als zuletzt gemeldet; früher sendet nichts.
+  - „angekommen“. Auf dem Rückweg nur „ist zurück“.
+  - Antippen öffnet „Mitverfolgen“: die Fahrt nur zum Ansehen, aktualisiert sich selbst. Solange ein Kontakt unterwegs ist, zeigt die App eine verschiebbare Blase (Initiale + Ankunft), die am Rand einrastet.
+
+Die Regeln stehen in `src/notifications.js` und `src/arrival.js`; der Worker lädt, sendet und speichert nur.
 
 iPhone: nur als installierte App (Zum Home-Bildschirm, ab iOS 16.4).
 

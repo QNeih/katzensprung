@@ -103,3 +103,38 @@ it('sends nothing while every search fails, even after the planned arrival, and 
   expect(next.pushedTo).toContain('friend@example.org');
   expect(next.state).toMatchObject({ arrived: true, done: true });
 });
+
+async function sessionFor(email) {
+  const payload = b64u(new TextEncoder().encode(JSON.stringify({ e: email, x: DEP + 86400 })));
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode('secret'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return `${payload}.${b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload))))}`;
+}
+
+async function putTripAt(min, next, stored) {
+  vi.setSystemTime((DEP + min * 60) * 1000);
+  const pushedTo = [];
+  let saved = null;
+  const statement = (sql, args = []) => ({
+    bind: (...bound) => statement(sql, bound),
+    all: async () => ({ results: sql.startsWith('SELECT c.email') ? args.slice(1).map((email) => ({ email }))
+      : sql.startsWith('SELECT endpoint') ? args.map((email) => ({ endpoint: `https://push.example/${email}`, p256dh: pushKeys.p256dh, auth: pushKeys.auth })) : [] }),
+    first: async () => (sql.startsWith('SELECT trip, state') && stored ? { trip: JSON.stringify(stored.trip), state: JSON.stringify(stored.state) } : null),
+    run: async () => { if (sql.startsWith('INSERT OR REPLACE INTO trips')) saved = { trip: JSON.parse(args[1]), state: JSON.parse(args[2]) }; },
+  });
+  vi.stubGlobal('fetch', vi.fn(async (url) => { pushedTo.push(new URL(url).pathname.slice(1)); return new Response(''); }));
+  const env = { DB: { prepare: (sql) => statement(sql) }, VAPID_PRIVATE: pushKeys.vapid, VAPID_PUBLIC: 'public', SESSION_SECRET: 'secret' };
+  const request = new Request('https://monitor.example/trip', { method: 'PUT', headers: { Authorization: `Bearer ${await sessionFor('me@example.org')}` }, body: JSON.stringify({ trip: next }) });
+  expect((await worker.fetch(request, env, {})).status).toBe(200);
+  return { ...saved, pushedTo };
+}
+
+it('sends nothing to a contact invited before departure', async () => {
+  expect((await putTripAt(-10, trip)).pushedTo).toEqual([]);
+});
+
+it('tells only the contact invited during the ride, once', async () => {
+  const both = { ...trip, invite: ['friend@example.org', 'late@example.org'] };
+  const first = await putTripAt(5, both, { trip, state: onTheWay });
+  expect(first.pushedTo).toEqual(['late@example.org']);
+  expect((await putTripAt(6, both, first)).pushedTo).toEqual([]);
+});

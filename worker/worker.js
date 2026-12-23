@@ -25,7 +25,8 @@
 // Jede JSON-Antwort enthält `now` (Serverzeit in Unix-Sekunden), damit die App eine falsch gehende Handyuhr ausgleicht.
 
 import { arrivalStep } from '../src/arrival.js';
-import { cleanLegs, findConnection, isUnknown } from '../src/connection.js';
+import { cleanLegs, findConnection, isUnknown, ridesOf } from '../src/connection.js';
+import { contactStep, countdownStep, inviteStep, nextStopStep, planTs, short, stateAfterEdit } from '../src/notifications.js';
 
 const LEGACY = new Set(['c7b9e206e5a96d00ddc7b174b3c8b621', '261a26437a2829b18f972a268b25c598']);
 const IFOPT = /^de:\d{5}:\d{1,6}$/;
@@ -410,6 +411,16 @@ async function testPush(env, email) {
 
 // --- Laufender Sprung --------------------------------------------------------------------------
 
+async function contactContext(env, owner, trip) {
+  const contacts = trip.invite.length
+    ? (await env.DB.prepare(`SELECT c.email FROM contacts c JOIN contacts r ON r.owner = c.email AND r.email = c.owner WHERE c.owner = ? AND c.email IN (${trip.invite.map(() => '?').join(',')})`).bind(owner, ...trip.invite).all()).results.map((r) => r.email)
+    : [];
+  return { who: await firstName(env, owner), contacts, tag: `trip-${owner}`, followUrl: `?follow=${encodeURIComponent(owner)}` };
+}
+async function sendAll(env, owner, pushes) {
+  for (const p of pushes) await pushTo(env, p.to === 'owner' ? [owner] : p.to, p.msg, p.only);
+}
+
 async function getTrip(env, email) {
   const row = await env.DB.prepare('SELECT trip, state FROM trips WHERE owner = ?').bind(email).first();
   return json({ trip: row ? JSON.parse(row.trip) : null, state: row ? JSON.parse(row.state) : null });
@@ -428,34 +439,10 @@ async function putTrip(env, email, { trip }) {
     legs: cleanLegs(trip.legs),
   };
   const old = await env.DB.prepare('SELECT trip, state FROM trips WHERE owner = ?').bind(email).first();
-  let state = {};
-  if (old) {
-    const o = JSON.parse(old.trip);
-    // gleiche Fahrt: Benachrichtigungsstand behalten (nur Ziel oder Einladungen geändert)
-    if (o.stopId === clean.stopId && o.line === clean.line && o.plan === clean.plan && o.selectedAt === clean.selectedAt) {
-      state = JSON.parse(old.state);
-      if ((o.dest && o.dest.id) !== (clean.dest && clean.dest.id)) state = { ...state, arrival: null, transfers: {}, soon: false, arrived: false, done: false };
-    }
-  }
-  await env.DB.prepare('INSERT OR REPLACE INTO trips(owner, trip, state, updated) VALUES (?, ?, ?, ?)').bind(email, JSON.stringify(clean), JSON.stringify(state), now()).run();
-  // Neu Eingeladene (bei neuer Fahrt: alle) sofort benachrichtigen: „plant eine Fahrt“ bzw. „ist unterwegs“. Nicht bei Rückwegen.
-  if (!clean.ret && clean.invite.length) {
-    const o = old && JSON.parse(old.trip);
-    const same = o && o.stopId === clean.stopId && o.line === clean.line && o.plan === clean.plan && o.selectedAt === clean.selectedAt;
-    const fresh = clean.invite.filter((e) => !same || !(o.invite || []).includes(e));
-    if (fresh.length) {
-      const ok = (await env.DB.prepare(`SELECT c.email FROM contacts c JOIN contacts r ON r.owner = c.email AND r.email = c.owner WHERE c.owner = ? AND c.email IN (${fresh.map(() => '?').join(',')})`).bind(email, ...fresh).all()).results.map((r) => r.email);
-      if (ok.length) {
-        const who = (await env.DB.prepare('SELECT name FROM users WHERE email = ?').bind(email).first())?.name?.split(' ')[0] || email;
-        const dep = state.dep || clean.ts, gone = now() >= dep;
-        await pushTo(env, ok, {
-          title: gone ? `${who} ist unterwegs` : `${who} plant eine Fahrt`,
-          body: `${clean.line} → ${clean.direction} ab ${short(clean.stopName)} um ${hhmm(dep)}${clean.dest ? `, nach ${short(clean.dest.name)}` : ''}`,
-          tag: `trip-${email}`, url: `?follow=${encodeURIComponent(email)}`,
-        });
-      }
-    }
-  }
+  const edited = stateAfterEdit(old && JSON.parse(old.trip), clean, old && JSON.parse(old.state), now());
+  const invite = inviteStep(clean, edited, await contactContext(env, email, clean));
+  await env.DB.prepare('INSERT OR REPLACE INTO trips(owner, trip, state, updated) VALUES (?, ?, ?, ?)').bind(email, JSON.stringify(clean), JSON.stringify(invite.state), now()).run();
+  await sendAll(env, email, invite.pushes);
   return json({ ok: true });
 }
 function cleanLeg(b) {
@@ -479,14 +466,6 @@ async function tick(env) {
   }
 }
 
-const short = (n = '') => n.replace(/,\s*Köln.*$/, '');
-const toMin = (s) => { const [h, m] = s.split(':').map(Number); return h * 60 + m; };
-function planTs(trip) {
-  let diff = toMin(hhmm(trip.ts)) - toMin(trip.plan);
-  if (diff > 720) diff -= 1440;
-  if (diff < -720) diff += 1440;
-  return Math.floor(trip.ts / 60) * 60 - diff * 60;
-}
 const t = (s) => s.rt ?? s.plan;
 
 async function tripRoute(trip, dep) {
@@ -547,12 +526,8 @@ async function step(env, owner, trip, st) {
     return;
   }
   if (st.done) return;
-  const who = (await env.DB.prepare('SELECT name FROM users WHERE email = ?').bind(owner).first())?.name?.split(' ')[0] || owner;
-  // Eingeladene, die bestätigte Kontakte sind (beide Richtungen)
-  const follow_url = `?follow=${encodeURIComponent(owner)}`;
-  const invited = trip.invite.length
-    ? (await env.DB.prepare(`SELECT c.email FROM contacts c JOIN contacts r ON r.owner = c.email AND r.email = c.owner WHERE c.owner = ? AND c.email IN (${trip.invite.map(() => '?').join(',')})`).bind(owner, ...trip.invite).all()).results.map((r) => r.email)
-    : [];
+  const ctx = await contactContext(env, owner, trip);
+  const advance = async (next) => { st = next.state; await sendAll(env, owner, next.pushes); };
 
   // 1. Vor der Abfahrt: Countdown in Minuten (Echtzeit aus dem Abfahrtsmonitor)
   if (!st.departed) {
@@ -562,42 +537,19 @@ async function step(env, owner, trip, st) {
       const e = d.events.find((x) => x.line?.number === trip.line && x.line?.direction === trip.direction && x.departure?.timetable === trip.plan);
       if (e) dep = e.departure.timestamp;
     } catch {}
-    st.dep = dep;
     if (n < dep - 20) {
-      const min = Math.max(1, Math.round((dep - n) / 60));
-      // Neu senden, wenn sich die Minuten ODER die (verspätete) Abfahrtszeit ändern:
-      // bei wachsender Verspätung bleiben die Minuten bis zur Abfahrt oft gleich.
-      // erst ab 30 min vor der Abfahrt (geplante Sprünge können Stunden vorher angelegt werden)
-      const delay = Math.round((Math.floor(dep / 60) * 60 - planTs(trip)) / 60);
-      const late = delay > 0 ? ` · +${delay} min (Plan ${trip.plan})` : hhmm(dep) !== trip.plan ? ` (Plan ${trip.plan})` : '';
-      const msg = (silent) => ({ title: `${trip.line} → ${trip.direction} in ${min} min`, body: `ab ${short(trip.stopName)} um ${hhmm(dep)}${late}`, tag: 'countdown', silent, badge: min, ttl: 60 });
-      // Android: jede Minute still ersetzt
-      if (trip.countdown && dep - n <= 1800 && (min !== st.lastMin || hhmm(dep) !== st.lastDep)) {
-        await pushTo(env, [owner], msg(true), 'other');
-        st.lastMin = min;
-        st.lastDep = hhmm(dep);
-      }
-      // iPhone: nur bei 10, 5 und 2 min und wenn sich die Abfahrt seit der letzten Nachricht um 2 min oder mehr verschiebt
-      if (trip.countdown) {
-        const mark = [10, 5, 2].find((m) => min <= m && !(st.apple || []).includes(m) && min > m - (m === 2 ? 2 : 3));
-        const moved = st.appleDep && Math.abs(dep - st.appleDep) >= 120 && min > 1 && min <= 10;
-        if (mark || moved) {
-          await pushTo(env, [owner], msg(false), 'apple');
-          st.apple = [...(st.apple || []), ...[10, 5, 2].filter((m) => min <= m)];
-          st.appleDep = dep;
-        }
-      }
+      await advance(countdownStep(trip, st, dep, n));
       await save();
       return;
     }
+    st.dep = dep;
     st.departed = true;
     if (trip.countdown) await pushTo(env, [owner], { close: 'countdown' });
   }
 
-  // Ohne Ziel: nur „losgefahren“ an die Eingeladenen, dann fertig.
+  // Ohne Ziel: nur die Nachricht zum Start an die Eingeladenen, dann fertig.
   if (!trip.dest) {
-    if (!st.toldDeparture && invited.length) await pushTo(env, invited, { title: `${who} ist losgefahren`, body: `${trip.line} → ${trip.direction} ab ${short(trip.stopName)} um ${hhmm(st.dep)}`, tag: `trip-${owner}`, url: follow_url });
-    st.toldDeparture = true;
+    await advance(contactStep(trip, st, null, n, ctx));
     st.done = true;
     await save();
     return;
@@ -607,48 +559,16 @@ async function step(env, owner, trip, st) {
   const found = await tripRoute(trip, st.dep);
   if (isUnknown(found)) { await save(); return; }
   const { route: r, live } = found;
-  const rides = r.legs.filter((l) => l.type === 'ride');
-  const end = rides.at(-1).stops.at(-1);
-  const arr = t(end);
-  const dest = short(trip.dest.name);
+  const arr = t(ridesOf(r).at(-1).stops.at(-1));
 
   if (live) {
-    if (!st.toldDeparture) {
-      if (invited.length) await pushTo(env, invited, { title: `${who} ist losgefahren`, body: `${trip.line} → ${trip.direction}, Ankunft ${dest} um ${hhmm(arr)}`, tag: `trip-${owner}`, url: follow_url });
-      st.toldDeparture = true;
-      st.arrival = arr;
-    } else if (st.arrival && Math.abs(arr - st.arrival) >= 180 && n < arr) {
-      if (invited.length) await pushTo(env, invited, { title: `${who}: neue Ankunftszeit`, body: `${dest} um ${hhmm(arr)} (${arr > st.arrival ? 'später' : 'früher'} als gemeldet)`, tag: `trip-${owner}`, url: follow_url });
-      st.arrival = arr;
-    }
-
-    // Umstiege
-    // „Nächster Halt“: sobald die Bahn die Haltestelle davor erreicht hat (spätestens 1 min vor Ankunft).
-    const nextStop = (stops) => { const prev = stops.at(-2); return (prev && n >= t(prev)) || n >= t(stops.at(-1)) - 60; };
-    st.transfers = st.transfers || {};
-    for (let i = 0; i < rides.length - 1; i++) {
-      const at = rides[i].stops.at(-1), next = rides[i + 1], from = next.stops[0];
-      const key = `${at.id}|${i}`;
-      if (!st.transfers[key] && nextStop(rides[i].stops)) {
-        await pushTo(env, [owner], {
-          title: `Nächster Halt: ${at.name} – umsteigen`,
-          body: `${next.line} → ${next.direction} um ${hhmm(t(from))}${from.platform ? `, Gleis ${from.platform}` : ''}`,
-          tag: 'transfer',
-        });
-        st.transfers[key] = true;
-      }
-    }
-
-    // Gleich aussteigen
-    if (!st.soon && nextStop(rides.at(-1).stops) && n < arr) {
-      await pushTo(env, [owner], { title: `Nächster Halt: ${end.name} – aussteigen`, body: `Ankunft ${hhmm(arr)}`, tag: 'soon' });
-      st.soon = true;
-    }
+    await advance(contactStep(trip, st, arr, n, ctx));
+    await advance(nextStopStep(st, r, n));
   }
 
   if (n >= arr) {
-    const step = arrivalStep(trip, { who, dest, arrTime: hhmm(arr), tag: `trip-${owner}`, followUrl: follow_url, hasInvited: invited.length > 0 });
-    for (const p of step.pushes) await pushTo(env, invited, p.msg);
+    const step = arrivalStep(trip, { ...ctx, dest: short(trip.dest.name), arrTime: hhmm(arr), hasInvited: ctx.contacts.length > 0 });
+    for (const p of step.pushes) await pushTo(env, ctx.contacts, p.msg);
     if (step.end) {
       await env.DB.prepare('DELETE FROM trips WHERE owner = ?').bind(owner).run();
       return;
