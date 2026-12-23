@@ -417,13 +417,23 @@ async function contactContext(env, owner, trip) {
     : [];
   return { who: await firstName(env, owner), contacts, tag: `trip-${owner}`, followUrl: `?follow=${encodeURIComponent(owner)}` };
 }
-async function sendAll(env, owner, pushes) {
-  for (const p of pushes) await pushTo(env, p.to === 'owner' ? [owner] : p.to, p.msg, p.only);
+async function sendAll(env, owner, contacts, pushes) {
+  const emails = { owner: [owner], invited: contacts };
+  for (const p of pushes) await pushTo(env, emails[p.to] || p.to, p.msg, p.only);
 }
-async function sendArrival(env, ctx, trip, arr) {
-  const step = arrivalStep(trip, { ...ctx, dest: short(trip.dest.name), arrTime: hhmm(arr), hasInvited: ctx.contacts.length > 0 });
-  for (const p of step.pushes) await pushTo(env, ctx.contacts, p.msg);
-  return step;
+const arrivalOf = (trip, arr, ctx) => arrivalStep(trip, { ...ctx, dest: short(trip.dest.name), arrTime: hhmm(arr), hasInvited: ctx.contacts.length > 0 });
+
+const readTrip = (env, owner) => env.DB.prepare('SELECT owner, trip, state FROM trips WHERE owner = ?').bind(owner).first();
+async function replaceTrip(env, owner, row, trip, state) {
+  const values = [JSON.stringify(trip), JSON.stringify(state), now(), owner];
+  const write = row
+    ? env.DB.prepare('UPDATE trips SET trip = ?, state = ?, updated = ? WHERE owner = ? AND trip = ? AND state = ?').bind(...values, row.trip, row.state)
+    : env.DB.prepare('INSERT OR IGNORE INTO trips(trip, state, updated, owner) VALUES (?, ?, ?, ?)').bind(...values);
+  return (await write.run()).meta.changes > 0;
+}
+async function removeTrip(env, row) {
+  const r = await env.DB.prepare('DELETE FROM trips WHERE owner = ? AND trip = ? AND state = ?').bind(row.owner, row.trip, row.state).run();
+  return r.meta.changes > 0;
 }
 
 async function getTrip(env, email) {
@@ -443,14 +453,21 @@ async function putTrip(env, email, { trip }) {
     ret: !!trip.ret,
     legs: cleanLegs(trip.legs),
   };
-  const old = await env.DB.prepare('SELECT trip, state FROM trips WHERE owner = ?').bind(email).first();
-  const oldTrip = old && JSON.parse(old.trip), oldState = old && JSON.parse(old.state);
-  const edited = stateAfterEdit(oldTrip, clean, oldState, now());
-  const invite = inviteStep(clean, edited, await contactContext(env, email, clean));
-  await env.DB.prepare('INSERT OR REPLACE INTO trips(owner, trip, state, updated) VALUES (?, ?, ?, ?)').bind(email, JSON.stringify(clean), JSON.stringify(invite.state), now()).run();
-  await sendAll(env, email, invite.pushes);
-  if (arrivalUntold(oldTrip, clean, oldState)) await sendArrival(env, await contactContext(env, email, oldTrip), oldTrip, oldState.arrival || now());
-  return json({ ok: true });
+  for (let attempt = 0; attempt < 5; attempt++) if (await storeTrip(env, email, clean)) return json({ ok: true });
+  throw new HttpError(409, 'trip is changing');
+}
+async function storeTrip(env, email, trip) {
+  const row = await readTrip(env, email);
+  const old = row && JSON.parse(row.trip), oldState = row && JSON.parse(row.state);
+  const ctx = await contactContext(env, email, trip);
+  const invite = inviteStep(trip, stateAfterEdit(old, trip, oldState, now()), ctx);
+  if (!(await replaceTrip(env, email, row, trip, invite.state))) return false;
+  await sendAll(env, email, ctx.contacts, invite.pushes);
+  if (arrivalUntold(old, trip, oldState, now())) {
+    const before = await contactContext(env, email, old);
+    await sendAll(env, email, before.contacts, arrivalOf(old, oldState.arrival, before).pushes);
+  }
+  return true;
 }
 function cleanLeg(b) {
   if (!b || !IFOPT.test(b.stopId || '') || !b.line || !/^\d\d:\d\d$/.test(b.plan || '') || !Number(b.ts)) return null;
@@ -469,7 +486,11 @@ async function delTrip(env, email) {
 async function tick(env) {
   const rows = (await env.DB.prepare('SELECT owner, trip, state FROM trips').all()).results;
   for (const row of rows) {
-    try { await step(env, row.owner, JSON.parse(row.trip), JSON.parse(row.state)); } catch (e) { console.log('trip', row.owner, e && e.message); }
+    try {
+      if (await step(env, row)) continue;
+      const changed = await readTrip(env, row.owner);
+      if (changed) await step(env, changed);
+    } catch (e) { console.log('trip', row.owner, e && e.message); }
   }
 }
 
@@ -525,16 +546,20 @@ async function following(env, viewer) {
   return json({ trips: list });
 }
 
-async function step(env, owner, trip, st) {
-  const n = now();
-  const save = () => env.DB.prepare('UPDATE trips SET state = ?, updated = ? WHERE owner = ?').bind(JSON.stringify(st), n, owner).run();
-  if (n - trip.selectedAt > TRIP_TTL) {
-    await env.DB.prepare('DELETE FROM trips WHERE owner = ?').bind(owner).run();
-    return;
-  }
-  if (st.done) return;
+async function step(env, row) {
+  const { owner } = row, n = now();
+  const trip = JSON.parse(row.trip);
+  let st = JSON.parse(row.state);
+  if (n - trip.selectedAt > TRIP_TTL) return removeTrip(env, row);
+  if (st.done) return true;
   const ctx = await contactContext(env, owner, trip);
-  const advance = async (next) => { st = next.state; await sendAll(env, owner, next.pushes); };
+  const outbox = [];
+  const advance = (next) => { st = next.state; outbox.push(...next.pushes); };
+  const sendOnceStored = async (stored) => {
+    if (stored) await sendAll(env, owner, ctx.contacts, outbox);
+    return stored;
+  };
+  const save = (nextTrip = trip) => replaceTrip(env, owner, row, nextTrip, st).then(sendOnceStored);
 
   // 1. Vor der Abfahrt: Countdown in Minuten (Echtzeit aus dem Abfahrtsmonitor)
   if (!st.departed) {
@@ -545,48 +570,44 @@ async function step(env, owner, trip, st) {
       if (e) dep = e.departure.timestamp;
     } catch {}
     if (n < dep - 20) {
-      await advance(countdownStep(trip, st, dep, n));
-      await save();
-      return;
+      advance(countdownStep(trip, st, dep, n));
+      return save();
     }
     st.dep = dep;
     st.departed = true;
-    if (trip.countdown) await pushTo(env, [owner], { close: 'countdown' });
+    if (trip.countdown) outbox.push({ to: 'owner', msg: { close: 'countdown' } });
   }
 
   // Ohne Ziel: nur die Nachricht zum Start an die Eingeladenen, dann fertig.
   if (!trip.dest) {
-    await advance(contactStep(trip, st, null, n, ctx));
+    advance(contactStep(trip, st, null, n, ctx));
     st.done = true;
-    await save();
-    return;
+    return save();
   }
 
   // 2. Unterwegs: Verbindung zum Ziel (Echtzeit an jedem Halt)
   const found = await tripRoute(trip, st.dep);
-  if (isUnknown(found)) { await save(); return; }
+  if (isUnknown(found)) return save();
   const { route: r, live } = found;
   const arr = t(ridesOf(r).at(-1).stops.at(-1));
 
   if (live) {
-    await advance(contactStep(trip, st, arr, n, ctx));
-    await advance(nextStopStep(st, r, n));
+    advance(contactStep(trip, st, arr, n, ctx));
+    advance(nextStopStep(st, r, n));
   }
 
   if (n >= arr) {
-    const step = await sendArrival(env, ctx, trip, arr);
-    if (step.end) {
-      await env.DB.prepare('DELETE FROM trips WHERE owner = ?').bind(owner).run();
-      return;
-    }
-    if (step.next) {
-      await env.DB.prepare('UPDATE trips SET trip = ?, state = ?, updated = ? WHERE owner = ?').bind(JSON.stringify(step.next), '{}', n, owner).run();
-      return;
+    const arrival = arrivalOf(trip, arr, ctx);
+    outbox.push(...arrival.pushes);
+    if (arrival.end) return removeTrip(env, row).then(sendOnceStored);
+    if (arrival.next) {
+      st = {};
+      return save(arrival.next);
     }
     st.arrived = true;
     st.done = true;
   }
-  await save();
+  return save();
 }
 
 // --- Web Push (VAPID, RFC 8291 aes128gcm) ------------------------------------------------------

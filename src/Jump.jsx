@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api, countdown, hhmm, shortName, tripFromLeg, useAuth, useNow, usePoll } from './lib.js';
 import { pickReturn, settleArrival, withDestination } from './arrival.js';
 import { findConnection, followConnection, isUnknown, legsOfRoute } from './connection.js';
+import { planTs } from './notifications.js';
 import StopSearch from './StopSearch.jsx';
 import { collapsedCount } from './stops.js';
 import Plan, { Planner } from './Plan.jsx';
@@ -9,14 +10,6 @@ import { Arrow, Down, Paws, Undo } from './icons.jsx';
 
 export const TRIP_TTL = 48 * 3600; // Sprung setzt sich spätestens nach 48 h selbst zurück
 
-const toMin = (s) => { const [h, m] = s.split(':').map(Number); return h * 60 + m; };
-// Fahrplanzeit (HH:MM) als Zeitstempel in der Nähe der Echtzeit-Abfahrt.
-export function planTs(trip) {
-  let diff = toMin(hhmm(trip.ts)) - toMin(trip.plan);
-  if (diff > 720) diff -= 1440;
-  if (diff < -720) diff += 1440;
-  return Math.floor(trip.ts / 60) * 60 - diff * 60;
-}
 // Suchzeit für Verbindungen: etwas vor Plan/Echtzeit, sonst fehlt die Fahrt, wenn sie früh abfährt.
 const searchTs = (trip) => Math.min(planTs(trip), trip.ts) - 300;
 

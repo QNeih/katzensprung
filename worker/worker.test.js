@@ -39,31 +39,63 @@ async function makePushKeys() {
   };
 }
 
-async function runCronAt(min, state, searchPage) {
-  vi.setSystemTime((DEP + min * 60) * 1000);
-  const saved = [];
-  const pushedTo = [];
-  const rowsFor = (sql, args) => {
-    if (sql.startsWith('SELECT owner, trip')) return [{ owner: 'me@example.org', trip: JSON.stringify(trip), state: JSON.stringify(state) }];
-    if (sql.startsWith('SELECT c.email')) return [{ email: 'friend@example.org' }];
-    if (sql.startsWith('SELECT endpoint')) return args.map((email) => ({ endpoint: `https://push.example/${email}`, p256dh: pushKeys.p256dh, auth: pushKeys.auth }));
-    return [];
+const ME = 'me@example.org', FRIEND = 'friend@example.org', LATE = 'late@example.org';
+const PHONES = { android: 'https://push.example/', iphone: 'https://web.push.apple.com/' };
+
+function makeWorld({ stored = null, state = {}, phone = 'android' } = {}) {
+  const world = { row: stored && { owner: ME, trip: JSON.stringify(stored), state: JSON.stringify(state) }, pushedTo: [], onSearch: null, searchPage: () => new Response('', { status: 503 }) };
+  const query = (sql, args) => {
+    const { row } = world;
+    if (sql.startsWith('SELECT c.email')) return { results: args.slice(1).map((email) => ({ email })) };
+    if (sql.startsWith('SELECT endpoint')) return { results: args.map((email) => ({ endpoint: PHONES[phone] + email, p256dh: pushKeys.p256dh, auth: pushKeys.auth })) };
+    if (/^SELECT .* FROM trips/.test(sql)) return { results: row ? [{ ...row }] : [] };
+    if (sql.startsWith('INSERT OR IGNORE INTO trips')) {
+      if (row) return { meta: { changes: 0 } };
+      world.row = { trip: args[0], state: args[1], owner: args[3] };
+      return { meta: { changes: 1 } };
+    }
+    if (/^(UPDATE|DELETE FROM) trips/.test(sql)) {
+      const [trip, saved] = args.slice(-2);
+      if (!row || row.trip !== trip || row.state !== saved) return { meta: { changes: 0 } };
+      world.row = sql.startsWith('DELETE') ? null : { ...row, trip: args[0], state: args[1] };
+      return { meta: { changes: 1 } };
+    }
+    return { results: [] };
   };
   const statement = (sql, args = []) => ({
     bind: (...bound) => statement(sql, bound),
-    all: async () => ({ results: rowsFor(sql, args) }),
-    first: async () => rowsFor(sql, args)[0] || null,
-    run: async () => { if (sql.startsWith('UPDATE trips SET state')) saved.push(JSON.parse(args[0])); },
+    all: async () => query(sql, args),
+    first: async () => query(sql, args).results[0] || null,
+    run: async () => query(sql, args),
   });
+  const env = { DB: { prepare: (sql) => statement(sql) }, VAPID_PRIVATE: pushKeys.vapid, VAPID_PUBLIC: 'public', SESSION_SECRET: 'secret' };
   vi.stubGlobal('fetch', vi.fn(async (url) => {
     const u = new URL(url);
-    if (u.host === 'push.example') { pushedTo.push(u.pathname.slice(1)); return new Response(''); }
+    if (Object.values(PHONES).includes(`${u.origin}/`)) { world.pushedTo.push(u.pathname.slice(1)); return new Response(''); }
+    const during = world.onSearch;
+    world.onSearch = null;
+    if (during) await during();
     const q = (name) => u.searchParams.get(`tx_vrsinfo_pi_connection[${name}]`);
-    return searchPage(q('originId'), q('destinationId'));
+    return world.searchPage(q('originId'), q('destinationId'));
   }));
-  const env = { DB: { prepare: (sql) => statement(sql) }, VAPID_PRIVATE: pushKeys.vapid, VAPID_PUBLIC: 'public' };
-  await worker.fetch(new Request('https://monitor.example/tick', { method: 'POST' }), env, {});
-  return { state: saved.at(-1), pushedTo };
+  const run = async (min, request) => {
+    vi.setSystemTime((DEP + min * 60) * 1000);
+    const from = world.pushedTo.length;
+    expect((await worker.fetch(request, env, {})).status).toBe(200);
+    return world.pushedTo.slice(from);
+  };
+  world.tick = (min) => run(min, new Request('https://monitor.example/tick', { method: 'POST' }));
+  world.put = async (min, next) => run(min, new Request('https://monitor.example/trip', { method: 'PUT', headers: { Authorization: `Bearer ${await sessionFor(ME)}` }, body: JSON.stringify({ trip: next }) }));
+  world.state = () => world.row && JSON.parse(world.row.state);
+  world.trip = () => world.row && JSON.parse(world.row.trip);
+  return world;
+}
+
+async function runCronAt(min, state, searchPage) {
+  const world = makeWorld({ stored: trip, state });
+  world.searchPage = searchPage;
+  const pushedTo = await world.tick(min);
+  return { state: world.state(), pushedTo };
 }
 
 const onlyPerLeg = (from, to) => new Response(page(RIDES.find(({ stops }) => id(stops[0][0]) === from && id(stops.at(-1)[0]) === to) || OTHER));
@@ -110,39 +142,95 @@ async function sessionFor(email) {
   return `${payload}.${b64u(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload))))}`;
 }
 
-async function putTripAt(min, next, stored) {
-  vi.setSystemTime((DEP + min * 60) * 1000);
-  const pushedTo = [];
-  let saved = null;
-  const statement = (sql, args = []) => ({
-    bind: (...bound) => statement(sql, bound),
-    all: async () => ({ results: sql.startsWith('SELECT c.email') ? args.slice(1).map((email) => ({ email }))
-      : sql.startsWith('SELECT endpoint') ? args.map((email) => ({ endpoint: `https://push.example/${email}`, p256dh: pushKeys.p256dh, auth: pushKeys.auth })) : [] }),
-    first: async () => (sql.startsWith('SELECT trip, state') && stored ? { trip: JSON.stringify(stored.trip), state: JSON.stringify(stored.state) } : null),
-    run: async () => { if (sql.startsWith('INSERT OR REPLACE INTO trips')) saved = { trip: JSON.parse(args[1]), state: JSON.parse(args[2]) }; },
-  });
-  vi.stubGlobal('fetch', vi.fn(async (url) => { pushedTo.push(new URL(url).pathname.slice(1)); return new Response(''); }));
-  const env = { DB: { prepare: (sql) => statement(sql) }, VAPID_PRIVATE: pushKeys.vapid, VAPID_PUBLIC: 'public', SESSION_SECRET: 'secret' };
-  const request = new Request('https://monitor.example/trip', { method: 'PUT', headers: { Authorization: `Bearer ${await sessionFor('me@example.org')}` }, body: JSON.stringify({ trip: next }) });
-  expect((await worker.fetch(request, env, {})).status).toBe(200);
-  return { ...saved, pushedTo };
-}
+const both = { ...trip, invite: [FRIEND, LATE] };
+const back = { stopId: id(4), stopName: 'Halt 4', line: '9', direction: 'X', plan: hhmm(110), ts: DEP + 110 * 60, legs: null };
+const wayBack = { ...trip, ...back, dest: { id: id(1), name: 'Halt 1' }, ret: true };
+const BACK_RIDE = ride('9', [4, 110], [5, 125], [1, 130]);
+const searchBothWays = (from, to) => (from === id(4) ? new Response(page(BACK_RIDE)) : onlyPerLeg(from, to));
+
+it('counts down on Android every minute from 10 minutes', async () => {
+  const world = makeWorld();
+  expect(await world.put(-30, trip)).toEqual([]);
+  expect(await world.tick(-11)).toEqual([]);
+  expect(await world.tick(-10)).toEqual([ME]);
+  expect(await world.tick(-9)).toEqual([ME]);
+});
+
+it('sends an iPhone one countdown message, at 5 minutes', async () => {
+  const world = makeWorld({ phone: 'iphone' });
+  await world.put(-30, trip);
+  const minutes = [];
+  for (let min = -12; min < 0; min++) if ((await world.tick(min)).length) minutes.push(min);
+  expect(minutes).toEqual([-5]);
+});
 
 it('sends nothing to a contact invited before departure', async () => {
-  expect((await putTripAt(-10, trip)).pushedTo).toEqual([]);
+  expect(await makeWorld().put(-30, trip)).toEqual([]);
+});
+
+it('tells the contacts about the departure of a trip without destination', async () => {
+  const open = { ...trip, dest: null, legs: null };
+  const world = makeWorld({ stored: open });
+  expect((await world.tick(0)).filter((to) => to !== ME)).toEqual([FRIEND]);
+  expect(await world.tick(1)).toEqual([]);
 });
 
 it('tells only the contact invited during the ride, once', async () => {
-  const both = { ...trip, invite: ['friend@example.org', 'late@example.org'] };
-  const first = await putTripAt(5, both, { trip, state: onTheWay });
-  expect(first.pushedTo).toEqual(['late@example.org']);
-  expect((await putTripAt(6, both, first)).pushedTo).toEqual([]);
+  const world = makeWorld({ stored: trip, state: onTheWay });
+  expect(await world.put(5, both)).toEqual([LATE]);
+  expect(await world.put(6, both)).toEqual([]);
+});
+
+it('tells a contact invited while the cron is running only once', async () => {
+  const world = makeWorld({ stored: trip, state: onTheWay });
+  world.searchPage = onlyPerLeg;
+  world.onSearch = () => world.put(5, both);
+  expect(await world.tick(5)).toEqual([LATE]);
+  expect(await world.tick(6)).toEqual([]);
+});
+
+it('keeps a destination changed while the cron is running', async () => {
+  const world = makeWorld({ stored: trip, state: onTheWay });
+  world.searchPage = onlyPerLeg;
+  world.onSearch = () => world.put(5, { ...trip, dest: { id: id(9), name: 'Halt 9' }, legs: null });
+  expect((await world.tick(5)).filter((to) => to === FRIEND)).toEqual([]);
+  expect(world.trip().dest.id).toBe(id(9));
+  expect(world.state().told).toEqual({ [FRIEND]: world.state().arrival });
+});
+
+it('starts the ride messages over after a change of destination', async () => {
+  const world = makeWorld({ stored: trip, state: { ...onTheWay, soon: true, arrived: true, done: true, transfers: { x: true } } });
+  await world.put(5, { ...trip, dest: { id: id(9), name: 'Halt 9' }, legs: null });
+  expect(world.state()).toMatchObject({ arrival: null, transfers: {}, soon: false, arrived: false, done: false });
+});
+
+it('sends the contacts exactly three messages for a round trip', async () => {
+  const world = makeWorld();
+  world.searchPage = searchBothWays;
+  await world.put(-30, { ...trip, back });
+  const told = [];
+  for (let min = -12; min <= 135; min++) for (const to of await world.tick(min)) if (to === FRIEND) told.push(min);
+  expect(told).toEqual([0, 96, 130]);
+  expect(world.row).toBeNull();
 });
 
 it('tells the contacts about the arrival when the app starts the return before the cron saw it', async () => {
-  const back = { ...trip, stopId: id(4), line: '9', plan: hhmm(110), ts: DEP + 110 * 60, dest: { id: id(1), name: 'Halt 1' }, ret: true, legs: null };
-  const started = await putTripAt(96, back, { trip, state: onTheWay });
-  expect(started.pushedTo).toEqual(['friend@example.org']);
-  expect((await putTripAt(97, back, started)).pushedTo).toEqual([]);
-  expect((await putTripAt(97, back, { trip, state: { ...onTheWay, arrived: true, done: true } })).pushedTo).toEqual([]);
+  const world = makeWorld({ stored: trip, state: onTheWay });
+  expect(await world.put(96, { ...wayBack, selectedAt: DEP + 96 * 60 })).toEqual([FRIEND]);
+  expect(await world.put(97, { ...wayBack, selectedAt: DEP + 96 * 60 })).toEqual([]);
+});
+
+it('does not repeat the arrival when the cron already told it or is running', async () => {
+  const told = makeWorld({ stored: trip, state: { ...onTheWay, arrived: true, done: true } });
+  expect(await told.put(97, wayBack)).toEqual([]);
+  const world = makeWorld({ stored: trip, state: { ...onTheWay, transfers: { [`${id(2)}|0`]: true, [`${id(3)}|1`]: true }, soon: true } });
+  world.searchPage = searchBothWays;
+  world.onSearch = () => world.put(96, wayBack);
+  expect((await world.tick(96)).filter((to) => to === FRIEND)).toEqual([FRIEND]);
+  expect(world.trip().ret).toBe(true);
+  expect(world.state().done).toBeFalsy();
+});
+
+it('does not announce an arrival the app assumes before the known arrival time', async () => {
+  expect(await makeWorld({ stored: trip, state: onTheWay }).put(86, wayBack)).toEqual([]);
 });

@@ -62,6 +62,11 @@ describe('countdown', () => {
     expect(run.iphone).toEqual([]);
   });
 
+  it('gives a trip picked exactly 5 minutes before departure no alert', () => {
+    const picked = trip({ selectedAt: at(-5) });
+    expect(countdown(everyMinute(5), { picked, state: stateAfterEdit(null, picked, null, at(-5)) }).iphone).toEqual([]);
+  });
+
   it('measures a moved departure against the one at pick time when the alert was skipped', () => {
     const picked = trip({ selectedAt: at(-4) });
     const state = stateAfterEdit(null, picked, null, at(-4));
@@ -198,6 +203,10 @@ describe('contacts: delays', () => {
     expect(first.pushes).toEqual([]);
     expect(first.state.arrival).toBe(at(50));
     expect(contactStep(moved, first.state, at(55), at(7), ctx(A)).pushes[0].msg.body).toBe('Deutz um 17:55 (später als gemeldet)');
+  });
+
+  it('sends no delay message once the arrival time has passed', () => {
+    expect(check(started(), 36, 36).pushes).toEqual([]);
   });
 
   it('uses the stored arrival of a trip that was running before the update', () => {

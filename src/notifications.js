@@ -5,6 +5,7 @@ const ALERT_AT_MIN = 5;
 const DEPARTURE_MOVED = 120;
 const NEXT_STOP_LEAD = 120;
 const ARRIVAL_LATER = 300;
+const APP_ARRIVES_EARLIER = 60;
 
 export const short = (name = '') => name.replace(/,\s*Köln.*$/, '');
 
@@ -20,7 +21,9 @@ const timeAt = (stop) => stop.rt ?? stop.plan;
 
 const sameRide = (a, b) => a.stopId === b.stopId && a.line === b.line && a.plan === b.plan && a.selectedAt === b.selectedAt;
 
-const stateAtPick = (trip, now) => (trip.ts - now <= ALERT_AT_MIN * 60 ? { alerted: true, appleDep: trip.ts } : {});
+const minutesLeft = (dep, now) => Math.max(1, Math.round((dep - now) / 60));
+
+const stateAtPick = (trip, now) => (minutesLeft(trip.ts, now) <= ALERT_AT_MIN ? { alerted: true, appleDep: trip.ts } : {});
 
 const toldContacts = (trip, state) =>
   state.told ?? (state.toldDeparture ? Object.fromEntries(trip.invite.map((email) => [email, state.arrival ?? null])) : {});
@@ -33,13 +36,13 @@ export function stateAfterEdit(old, trip, state, now) {
   return { ...state, told: toldWithoutArrival, arrival: null, transfers: {}, soon: false, arrived: false, done: false };
 }
 
-export const arrivalUntold = (old, trip, state) =>
-  !!old && !!trip.ret && !old.ret && old.selectedAt === trip.selectedAt && !!old.dest && !!state.toldDeparture && !state.arrived;
+export const arrivalUntold = (old, trip, state, now) =>
+  !!trip.ret && !!old?.dest && !old.ret && !!state.toldDeparture && !state.arrived && !!state.arrival && now >= state.arrival - APP_ARRIVES_EARLIER;
 
 export function countdownStep(trip, state, dep, now) {
   const next = { ...state, dep };
   if (!trip.countdown) return { pushes: [], state: next };
-  const min = Math.max(1, Math.round((dep - now) / 60));
+  const min = minutesLeft(dep, now);
   const time = hhmm(dep);
   const alerted = state.alerted ?? !!state.apple?.includes(ALERT_AT_MIN);
   const alert = !alerted && min <= ALERT_AT_MIN;
@@ -49,7 +52,7 @@ export function countdownStep(trip, state, dep, now) {
 
   const delay = Math.round((Math.floor(dep / 60) * 60 - planTs(trip)) / 60);
   const late = delay > 0 ? ` · +${delay} min (Plan ${trip.plan})` : time !== trip.plan ? ` (Plan ${trip.plan})` : '';
-  const msg = (silent) => ({ title: `${trip.line} → ${trip.direction} in ${min} min`, body: `ab ${short(trip.stopName)} um ${time}${late}`, tag: 'countdown', silent, badge: min, ttl: 60 });
+  const msg = (silent) => ({ title: `${trip.line} → ${trip.direction} in ${min} min`, body: `ab ${short(trip.stopName)} um ${time}${late}`, tag: 'countdown', silent, badge: min, ttl: silent ? 60 : Math.max(60, dep - now) });
 
   const pushes = [];
   if (running && (changed || alert)) {
