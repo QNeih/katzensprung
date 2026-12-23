@@ -56,23 +56,29 @@ export function followConnection(routes, trip) {
   return { route, running: false, live: !!route };
 }
 
-const ARR_OFFSETS = [0, 60, 600];
+export const isUnknown = ({ live, gone }) => !live && !gone;
 
-export const connectionQueries = (trip, startTs) => {
-  const stored = cleanLegs(trip.legs);
-  if (!stored) return [{ t: startTs, arr: false }];
-  const arrival = stored.at(-1).arr;
-  return [{ t: stored[0].dep - 60, arr: false }, ...ARR_OFFSETS.map((o) => ({ t: arrival + o, arr: true }))];
-};
+const searchBefore = (dep) => dep - 60;
+
+async function findLegs(fetchRoutes, legs) {
+  const answers = await Promise.allSettled(legs.map(async (leg) => {
+    const routes = await fetchRoutes({ from: leg.from.id, to: leg.to.id, t: searchBefore(leg.dep) });
+    return routes.find((r) => sameLegs(r, [leg])) || null;
+  }));
+  const answered = answers.filter((a) => a.status === 'fulfilled').map((a) => a.value);
+  return {
+    rides: answered.filter(Boolean).flatMap(ridesOf),
+    gone: answered.includes(null),
+  };
+}
 
 export async function findConnection(fetchRoutes, trip, startTs) {
-  let first = null;
-  for (const q of connectionQueries(trip, startTs)) {
-    let routes;
-    try { routes = await fetchRoutes(q); } catch (e) { if (!first) throw e; continue; }
-    const found = followConnection(routes, trip);
-    if (found.running) return found;
-    first = first || found;
-  }
-  return first;
+  const stored = cleanLegs(trip.legs);
+  if (!stored) return { ...followConnection(await fetchRoutes({ t: startTs }), trip), gone: false };
+  const routes = await fetchRoutes({ t: searchBefore(stored[0].dep) }).catch(() => []);
+  const whole = followConnection(routes, trip);
+  if (whole.running) return { ...whole, gone: false };
+  const { rides, gone } = await findLegs(fetchRoutes, stored);
+  if (rides.length === stored.length) return { route: { legs: rides }, running: true, live: true, gone: false };
+  return { ...whole, gone };
 }

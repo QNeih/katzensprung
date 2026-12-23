@@ -25,7 +25,7 @@
 // Jede JSON-Antwort enthält `now` (Serverzeit in Unix-Sekunden), damit die App eine falsch gehende Handyuhr ausgleicht.
 
 import { arrivalStep } from '../src/arrival.js';
-import { cleanLegs, findConnection } from '../src/connection.js';
+import { cleanLegs, findConnection, isUnknown } from '../src/connection.js';
 
 const LEGACY = new Set(['c7b9e206e5a96d00ddc7b174b3c8b621', '261a26437a2829b18f972a268b25c598']);
 const IFOPT = /^de:\d{5}:\d{1,6}$/;
@@ -490,7 +490,7 @@ function planTs(trip) {
 const t = (s) => s.rt ?? s.plan;
 
 async function tripRoute(trip, dep) {
-  return findConnection(({ t, arr }) => route(trip.stopId, trip.dest.id, t, arr), trip, Math.min(planTs(trip), dep || trip.ts) - 300);
+  return findConnection(({ from = trip.stopId, to = trip.dest.id, t }) => route(from, to, t), trip, Math.min(planTs(trip), dep || trip.ts) - 300);
 }
 
 // Mitverfolgen: was ein eingeladener Kontakt nach dem Antippen einer Benachrichtigung sieht (nur lesen).
@@ -604,8 +604,9 @@ async function step(env, owner, trip, st) {
   }
 
   // 2. Unterwegs: Verbindung zum Ziel (Echtzeit an jedem Halt)
-  const { route: r, live } = await tripRoute(trip, st.dep);
-  if (!r) { await save(); return; }
+  const found = await tripRoute(trip, st.dep);
+  if (isUnknown(found)) { await save(); return; }
+  const { route: r, live } = found;
   const rides = r.legs.filter((l) => l.type === 'ride');
   const end = rides.at(-1).stops.at(-1);
   const arr = t(end);

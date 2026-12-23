@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { findConnection, followConnection, legsOfRoute } from './connection.js';
-import arrOnly from './fixtures/connection-arrOnly.json';
 import depOnly from './fixtures/connection-depOnly.json';
 import gone from './fixtures/connection-gone.json';
+import legsOnly from './fixtures/connection-legsOnly.json';
 
 const T = Date.UTC(2026, 11, 15, 8, 0) / 1000;
 const stop = (id, min, rt = null) => ({ id, name: `Halt ${id}`, place: 'Köln', platform: null, plan: T + min * 60, rt: rt == null ? null : T + rt * 60 });
@@ -77,38 +77,93 @@ function hhmmBerlin(ts) {
 }
 
 describe('findConnection with recorded VRS answers', () => {
-  const recorded = (fx) => async ({ t, arr }) => {
-    const hit = fx.queries[`${t}|${arr ? 1 : 0}`];
-    if (!hit) throw new Error(`unrecorded query ${t}|${arr ? 1 : 0}`);
-    return hit;
+  const recorded = (fx) => async ({ from = fx.trip.stopId, to = fx.trip.dest.id, t }) => {
+    const key = `${from}|${to}|${t}`;
+    if (!fx.queries[key]) throw new Error(`unrecorded query ${key}`);
+    return fx.queries[key];
   };
-  const oldSearchTs = (fx) => Number(Object.keys(fx.queries).find((k) => k.endsWith('|0') && Number(k.split('|')[0]) < fx.trip.legs[0].dep - 60 - 100).split('|')[0]);
+  const fiveMinutesBefore = (fx) => fx.trip.legs[0].dep - 300;
 
   it('finds a picked ride that the search from five minutes before the departure did not return', async () => {
-    const old = depOnly.queries[`${oldSearchTs(depOnly)}|0`];
+    const old = await recorded(depOnly)({ t: fiveMinutesBefore(depOnly) });
     expect(followConnection(old, depOnly.trip).running).toBe(false);
-    const r = await findConnection(recorded(depOnly), depOnly.trip, oldSearchTs(depOnly));
-    expect(r.running).toBe(true);
-    expect(r.live).toBe(true);
+    const r = await findConnection(recorded(depOnly), depOnly.trip, fiveMinutesBefore(depOnly));
+    expect(r).toMatchObject({ running: true, live: true, gone: false });
   });
 
-  it('finds a picked multi-leg connection that only an arrive-by search returns', async () => {
-    const r = await findConnection(recorded(arrOnly), arrOnly.trip, oldSearchTs(arrOnly));
-    expect(r.running).toBe(true);
-    expect(r.route.legs.map((l) => l.line)).toEqual(arrOnly.trip.legs.map((l) => l.line));
+  it('finds a picked multi-leg connection by its legs when the whole search does not return it', async () => {
+    const whole = await recorded(legsOnly)({ t: legsOnly.trip.legs[0].dep - 60 });
+    expect(followConnection(whole, legsOnly.trip).running).toBe(false);
+    const r = await findConnection(recorded(legsOnly), legsOnly.trip, fiveMinutesBefore(legsOnly));
+    expect(r).toMatchObject({ running: true, live: true, gone: false });
+    expect(legsOfRoute(r.route)).toEqual(legsOnly.trip.legs);
   });
 
-  it('reports a connection that no search returns as gone and keeps the stored one', async () => {
-    const r = await findConnection(recorded(gone), gone.trip, oldSearchTs(gone));
-    expect(r.running).toBe(false);
-    expect(r.live).toBe(false);
-    expect(r.route.legs[0].line).toBe(gone.trip.legs[0].line);
+  it('reports a ride that its own search does not return as gone and keeps the stored one', async () => {
+    const r = await findConnection(recorded(gone), gone.trip, fiveMinutesBefore(gone));
+    expect(r).toMatchObject({ running: false, live: false, gone: true });
+    expect(legsOfRoute(r.route)).toEqual(gone.trip.legs);
   });
 
   it('uses one search for a trip without stored legs', async () => {
     const calls = [];
     const trip = { stopId: 'de:05315:1', line: '5', plan: '08:00', ts: T, dest: { id: 'de:05315:3' } };
     await findConnection(async (q) => { calls.push(q); return [oneTransfer()]; }, trip, T - 300);
-    expect(calls).toEqual([{ t: T - 300, arr: false }]);
+    expect(calls).toEqual([{ t: T - 300 }]);
+  });
+});
+
+describe('findConnection by legs', () => {
+  const at = (id, min) => ({ id, name: id, plan: T + min * 60, rt: null });
+  const leg = (line, from, to, dep, arr) => ({ type: 'ride', line, direction: 'X', stops: [at(from, dep), at(to, arr)] });
+  const threeLegs = { legs: [leg('132', 'A', 'B', 0, 42), leg('7', 'B', 'C', 54, 80), leg('117', 'C', 'D', 93, 96)] };
+  const other = { legs: [leg('9', 'A', 'D', 5, 110)] };
+  const trip = { stopId: 'A', line: '132', plan: hhmmBerlin(T), ts: T, dest: { id: 'D' }, legs: legsOfRoute(threeLegs) };
+  const legSearch = (legs) => async ({ from = 'A', to = 'D' }) => {
+    const found = legs.find((l) => l.stops[0].id === from && l.stops.at(-1).id === to);
+    return found ? [{ legs: [found] }] : [other];
+  };
+  const linesOf = (found) => found.route.legs.map((l) => l.line);
+
+  it('keeps a three-leg trip running when only the searches per leg return its rides', async () => {
+    const found = await findConnection(legSearch(threeLegs.legs), trip, T - 300);
+    expect(found).toMatchObject({ running: true, live: true, gone: false });
+    expect(linesOf(found)).toEqual(['132', '7', '117']);
+  });
+
+  it('reports a trip as gone when every search answers and one leg is missing', async () => {
+    const found = await findConnection(legSearch(threeLegs.legs.slice(0, 2)), trip, T - 300);
+    expect(found).toMatchObject({ running: false, live: false, gone: true });
+    expect(linesOf(found)).toEqual(['132', '7', '117']);
+  });
+
+  it('does not report a trip as gone when a search failed', async () => {
+    let calls = 0;
+    const search = async () => { if (calls++) throw new Error('timeout'); return [other]; };
+    const found = await findConnection(search, trip, T - 300);
+    expect(found).toMatchObject({ running: false, live: false, gone: false });
+    expect(linesOf(found)).toEqual(['132', '7', '117']);
+  });
+
+  it('finds the trip by its legs when the search for the whole connection failed', async () => {
+    const byLeg = legSearch(threeLegs.legs);
+    const search = async (q) => { if (!q.from) throw new Error('timeout'); return byLeg(q); };
+    expect(await findConnection(search, trip, T - 300)).toMatchObject({ running: true, live: true, gone: false });
+  });
+
+  it('reports a trip as gone when one leg is missing and the search for another failed', async () => {
+    const byLeg = legSearch(threeLegs.legs.slice(0, 2));
+    const search = async (q) => { if (q.from === 'B') throw new Error('timeout'); return byLeg(q); };
+    expect(await findConnection(search, trip, T - 300)).toMatchObject({ running: false, gone: true });
+  });
+
+  it('needs at most four searches for three legs and one when the whole search returns the trip', async () => {
+    const calls = [];
+    const counted = (search) => async (q) => { calls.push(q); return search(q); };
+    await findConnection(counted(legSearch(threeLegs.legs)), trip, T - 300);
+    expect(calls).toHaveLength(4);
+    calls.length = 0;
+    await findConnection(counted(async () => [threeLegs]), trip, T - 300);
+    expect(calls).toHaveLength(1);
   });
 });

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { api, countdown, hhmm, shortName, tripFromLeg, useAuth, useNow, usePoll } from './lib.js';
 import { pickReturn, settleArrival, withDestination } from './arrival.js';
-import { findConnection, followConnection, legsOfRoute } from './connection.js';
+import { findConnection, followConnection, isUnknown, legsOfRoute } from './connection.js';
 import StopSearch from './StopSearch.jsx';
 import { collapsedCount } from './stops.js';
 import Plan, { Planner } from './Plan.jsx';
@@ -159,10 +159,11 @@ function Journey({ trip, setTrip, now, onClear, onArrival, backOpen, onCloseBack
   const [route, setRoute] = useState(null);
   const [err, setErr] = useState('');
   usePoll(() => {
-    findConnection(({ t, arr }) => api('/route', { from: trip.stopId, to: trip.dest.id, t, arr: arr ? 1 : null }).then((d) => d.routes), trip, searchTs(trip))
-      .then(({ route: r, running }) => {
+    findConnection(({ from = trip.stopId, to = trip.dest.id, t }) => api('/route', { from, to, t }).then((d) => d.routes), trip, searchTs(trip))
+      .then((found) => {
+        const { route: r, running, gone } = found;
         if (!r) throw new Error('Keine passende Verbindung');
-        setRoute({ ...r, matched: running }); setErr('');
+        setRoute((shown) => (isUnknown(found) && shown ? { ...shown, gone } : { ...r, matched: running, gone })); setErr('');
       })
       .catch((e) => setErr(e.message));
   }, [trip.stopId, trip.dest.id, trip.plan, trip.legs], { at: [5, 35] });
@@ -188,9 +189,9 @@ function Journey({ trip, setTrip, now, onClear, onArrival, backOpen, onCloseBack
         <span>Ziel <b>{shortName(trip.dest.name)}</b> · {arrived ? 'angekommen' : 'an'} {hhmm(t(arrival))}{rides.length > 1 && ` · ${rides.length - 1}× umsteigen`}</span>
         <button type="button" className="x" onClick={onClear} aria-label="Ziel zurücknehmen" title="Ziel zurücknehmen"><Undo /></button>
       </div>
-      {!route.matched && !arrived && (trip.legs
-        ? <p className="banner">Diese Verbindung fährt nicht mehr ({trip.line} → {trip.direction}, {trip.plan}). Plane neu, wenn du sie nicht mehr erreichst.</p>
-        : <p className="banner">{shortName(trip.dest.name)} erreichst du nicht mit der gewählten Fahrt ({trip.line} → {trip.direction}, {trip.plan}). Das ist die nächste passende Verbindung.</p>)}
+      {!arrived && (trip.legs
+        ? route.gone && <p className="banner">Diese Verbindung fährt nicht mehr ({trip.line} → {trip.direction}, {trip.plan}). Plane neu, wenn du sie nicht mehr erreichst.</p>
+        : !route.matched && <p className="banner">{shortName(trip.dest.name)} erreichst du nicht mit der gewählten Fahrt ({trip.line} → {trip.direction}, {trip.plan}). Das ist die nächste passende Verbindung.</p>)}
       <Legs route={route} rides={rides} now={now} arrived={arrived} />
       <BackChoice trip={trip} setTrip={setTrip} rides={rides} arr={t(arrival)} arrived={arrived} now={now} open={backOpen} onClose={onCloseBack} />
     </>
