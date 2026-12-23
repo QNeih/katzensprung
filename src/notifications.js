@@ -33,6 +33,9 @@ export function stateAfterEdit(old, trip, state, now) {
   return { ...state, told: toldWithoutArrival, arrival: null, transfers: {}, soon: false, arrived: false, done: false };
 }
 
+export const arrivalUntold = (old, trip, state) =>
+  !!old && !!trip.ret && !old.ret && old.selectedAt === trip.selectedAt && !!old.dest && !!state.toldDeparture && !state.arrived;
+
 export function countdownStep(trip, state, dep, now) {
   const next = { ...state, dep };
   if (!trip.countdown) return { pushes: [], state: next };

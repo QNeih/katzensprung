@@ -138,3 +138,11 @@ it('tells only the contact invited during the ride, once', async () => {
   expect(first.pushedTo).toEqual(['late@example.org']);
   expect((await putTripAt(6, both, first)).pushedTo).toEqual([]);
 });
+
+it('tells the contacts about the arrival when the app starts the return before the cron saw it', async () => {
+  const back = { ...trip, stopId: id(4), line: '9', plan: hhmm(110), ts: DEP + 110 * 60, dest: { id: id(1), name: 'Halt 1' }, ret: true, legs: null };
+  const started = await putTripAt(96, back, { trip, state: onTheWay });
+  expect(started.pushedTo).toEqual(['friend@example.org']);
+  expect((await putTripAt(97, back, started)).pushedTo).toEqual([]);
+  expect((await putTripAt(97, back, { trip, state: { ...onTheWay, arrived: true, done: true } })).pushedTo).toEqual([]);
+});

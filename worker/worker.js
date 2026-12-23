@@ -26,7 +26,7 @@
 
 import { arrivalStep } from '../src/arrival.js';
 import { cleanLegs, findConnection, isUnknown, ridesOf } from '../src/connection.js';
-import { contactStep, countdownStep, inviteStep, nextStopStep, planTs, short, stateAfterEdit } from '../src/notifications.js';
+import { arrivalUntold, contactStep, countdownStep, inviteStep, nextStopStep, planTs, short, stateAfterEdit } from '../src/notifications.js';
 
 const LEGACY = new Set(['c7b9e206e5a96d00ddc7b174b3c8b621', '261a26437a2829b18f972a268b25c598']);
 const IFOPT = /^de:\d{5}:\d{1,6}$/;
@@ -420,6 +420,11 @@ async function contactContext(env, owner, trip) {
 async function sendAll(env, owner, pushes) {
   for (const p of pushes) await pushTo(env, p.to === 'owner' ? [owner] : p.to, p.msg, p.only);
 }
+async function sendArrival(env, ctx, trip, arr) {
+  const step = arrivalStep(trip, { ...ctx, dest: short(trip.dest.name), arrTime: hhmm(arr), hasInvited: ctx.contacts.length > 0 });
+  for (const p of step.pushes) await pushTo(env, ctx.contacts, p.msg);
+  return step;
+}
 
 async function getTrip(env, email) {
   const row = await env.DB.prepare('SELECT trip, state FROM trips WHERE owner = ?').bind(email).first();
@@ -439,10 +444,12 @@ async function putTrip(env, email, { trip }) {
     legs: cleanLegs(trip.legs),
   };
   const old = await env.DB.prepare('SELECT trip, state FROM trips WHERE owner = ?').bind(email).first();
-  const edited = stateAfterEdit(old && JSON.parse(old.trip), clean, old && JSON.parse(old.state), now());
+  const oldTrip = old && JSON.parse(old.trip), oldState = old && JSON.parse(old.state);
+  const edited = stateAfterEdit(oldTrip, clean, oldState, now());
   const invite = inviteStep(clean, edited, await contactContext(env, email, clean));
   await env.DB.prepare('INSERT OR REPLACE INTO trips(owner, trip, state, updated) VALUES (?, ?, ?, ?)').bind(email, JSON.stringify(clean), JSON.stringify(invite.state), now()).run();
   await sendAll(env, email, invite.pushes);
+  if (arrivalUntold(oldTrip, clean, oldState)) await sendArrival(env, await contactContext(env, email, oldTrip), oldTrip, oldState.arrival || now());
   return json({ ok: true });
 }
 function cleanLeg(b) {
@@ -567,8 +574,7 @@ async function step(env, owner, trip, st) {
   }
 
   if (n >= arr) {
-    const step = arrivalStep(trip, { ...ctx, dest: short(trip.dest.name), arrTime: hhmm(arr), hasInvited: ctx.contacts.length > 0 });
-    for (const p of step.pushes) await pushTo(env, ctx.contacts, p.msg);
+    const step = await sendArrival(env, ctx, trip, arr);
     if (step.end) {
       await env.DB.prepare('DELETE FROM trips WHERE owner = ?').bind(owner).run();
       return;
