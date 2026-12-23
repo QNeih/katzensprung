@@ -23,7 +23,18 @@ const sameRide = (a, b) => a.stopId === b.stopId && a.line === b.line && a.plan 
 
 const minutesLeft = (dep, now) => Math.max(1, Math.round((dep - now) / 60));
 
-const stateAtPick = (trip, now) => (minutesLeft(trip.ts, now) <= ALERT_AT_MIN ? { alerted: true, appleDep: trip.ts } : {});
+export const pickedOnBoard = (trip) => trip.selectedAt >= trip.ts;
+
+function changesAlreadyMade(trip, now) {
+  const legs = trip.legs || [];
+  const delay = Math.max(0, trip.ts - (legs[0]?.dep ?? trip.ts));
+  return Object.fromEntries(legs.slice(0, -1).flatMap((leg, i) => (leg.arr + delay <= now ? [[`${leg.to.id}|${i}`, true]] : [])));
+}
+
+const stateAtPick = (trip, now) => ({
+  ...(minutesLeft(trip.ts, now) <= ALERT_AT_MIN && { alerted: true, appleDep: trip.ts }),
+  ...(pickedOnBoard(trip) && { transfers: changesAlreadyMade(trip, now) }),
+});
 
 const toldContacts = (trip, state) =>
   state.told ?? (state.toldDeparture ? Object.fromEntries(trip.invite.map((email) => [email, state.arrival ?? null])) : {});
@@ -122,7 +133,7 @@ export function inviteStep(trip, state, ctx) {
 export function contactStep(trip, state, arr, now, ctx) {
   const next = { ...state, toldDeparture: true, arrival: arr };
   if (trip.ret) return { pushes: [], state: next };
-  const start = startStep(trip, state, arr, state.toldDeparture ? onTheWayMessage : setOffMessage, ctx);
+  const start = startStep(trip, state, arr, state.toldDeparture || pickedOnBoard(trip) ? onTheWayMessage : setOffMessage, ctx);
   const awaitingArrival = Object.keys(start.told).filter((email) => start.told[email] === null);
   const told = withArrival(start.told, awaitingArrival, arr);
   const late = now < arr ? ctx.contacts.filter((email) => arr - told[email] >= ARRIVAL_LATER) : [];
