@@ -14,7 +14,7 @@ export const GOOGLE_CLIENT_ID = '831637996840-c5j3gr7dnrerbguae5dl1pf8c72df47b.a
 export const getAuth = () => { try { return JSON.parse(localStorage.getItem('auth')); } catch { return null; } };
 export const setAuth = (a) => { try { a ? localStorage.setItem('auth', JSON.stringify(a)) : localStorage.removeItem('auth'); } catch {} window.dispatchEvent(new Event('auth')); };
 
-export async function api(path, params = {}, { method = 'GET', body } = {}) {
+export async function api(path, params = {}, { method = 'GET', body, timeout } = {}) {
   const u = new URL(API + path);
   for (const [k, v] of Object.entries(params)) if (v != null) u.searchParams.set(k, v);
   const t0 = Date.now();
@@ -22,7 +22,7 @@ export async function api(path, params = {}, { method = 'GET', body } = {}) {
   const a = getAuth();
   if (a?.token) headers.Authorization = `Bearer ${a.token}`;
   if (body) headers['Content-Type'] = 'application/json';
-  const r = await fetch(u, { cache: 'no-store', method, headers, body: body ? JSON.stringify(body) : undefined });
+  const r = await fetch(u, { cache: 'no-store', method, headers, body: body ? JSON.stringify(body) : undefined, signal: timeout ? AbortSignal.timeout(timeout) : undefined });
   if (r.status === 401 && a?.token) setAuth(null);
   const d = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
@@ -176,10 +176,27 @@ export async function signOut() {
   setAuth(null);
 }
 
+const TRIP_TIMEOUT = 10000;
+const openTripRequests = new Set();
+let newestWish = 0;
+function sendTrip(method, body) {
+  const request = api('/trip', {}, { method, body, timeout: TRIP_TIMEOUT }).catch(() => {});
+  openTripRequests.add(request);
+  request.then(() => openTripRequests.delete(request));
+}
+
 // Laufenden Sprung an den Worker melden (für die Benachrichtigungen). Ohne Anmeldung: nichts.
 export function syncTrip(trip) {
   if (!getAuth()?.token) return;
-  (trip ? api('/trip', {}, { method: 'PUT', body: { trip } }) : api('/trip', {}, { method: 'DELETE' })).catch(() => {});
+  const wish = ++newestWish;
+  const busy = openTripRequests.size > 0;
+  const sendOnceSettled = (method, body) => Promise.all(openTripRequests).then(() => { if (wish === newestWish) sendTrip(method, body); });
+  if (trip) {
+    sendOnceSettled('PUT', { trip });
+    return;
+  }
+  if (busy) sendOnceSettled('DELETE');
+  sendTrip('DELETE');
 }
 
 // --- Verbindungen ------------------------------------------------------------------------------

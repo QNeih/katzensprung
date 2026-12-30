@@ -39,6 +39,12 @@ const stateAtPick = (trip, now) => ({
 const toldContacts = (trip, state) =>
   state.told ?? (state.toldDeparture ? Object.fromEntries(trip.invite.map((email) => [email, state.arrival ?? null])) : {});
 
+export function previousTrip(stored, storedState, trip) {
+  const { ended, ...state } = storedState ?? {};
+  if (!stored || (ended && !sameRide(stored, trip))) return { old: null, oldState: null };
+  return { old: stored, oldState: state };
+}
+
 export function stateAfterEdit(old, trip, state, now) {
   if (!old || !sameRide(old, trip)) return stateAtPick(trip, now);
   const told = toldContacts(old, state);

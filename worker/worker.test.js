@@ -47,11 +47,16 @@ function makeWorld({ stored = null, state = {}, phone = 'android' } = {}) {
   const query = (sql, args) => {
     const { row } = world;
     if (sql.startsWith('SELECT c.email')) return { results: args.slice(1).map((email) => ({ email })) };
+    if (sql.startsWith('SELECT 1 FROM contacts')) return { results: [{}] };
     if (sql.startsWith('SELECT endpoint')) return { results: args.map((email) => ({ endpoint: PHONES[phone] + email, p256dh: pushKeys.p256dh, auth: pushKeys.auth })) };
-    if (/^SELECT .* FROM trips/.test(sql)) return { results: row ? [{ ...row }] : [] };
+    if (/^SELECT [^]* FROM trips/.test(sql)) return { results: row ? [{ ...row }] : [] };
     if (sql.startsWith('INSERT OR IGNORE INTO trips')) {
       if (row) return { meta: { changes: 0 } };
       world.row = { trip: args[0], state: args[1], owner: args[3] };
+      return { meta: { changes: 1 } };
+    }
+    if (sql === 'DELETE FROM trips WHERE owner = ?') {
+      world.row = null;
       return { meta: { changes: 1 } };
     }
     if (/^(UPDATE|DELETE FROM) trips/.test(sql)) {
@@ -86,6 +91,12 @@ function makeWorld({ stored = null, state = {}, phone = 'android' } = {}) {
   };
   world.tick = (min) => run(min, new Request('https://monitor.example/tick', { method: 'POST' }));
   world.put = async (min, next) => run(min, new Request('https://monitor.example/trip', { method: 'PUT', headers: { Authorization: `Bearer ${await sessionFor(ME)}` }, body: JSON.stringify({ trip: next }) }));
+  world.del = async (min) => run(min, new Request('https://monitor.example/trip', { method: 'DELETE', headers: { Authorization: `Bearer ${await sessionFor(ME)}` } }));
+  world.get = async (min, path, email) => {
+    vi.setSystemTime((DEP + min * 60) * 1000);
+    const response = await worker.fetch(new Request(`https://monitor.example${path}`, { headers: { Authorization: `Bearer ${await sessionFor(email)}` } }), env, {});
+    return response.json();
+  };
   world.state = () => world.row && JSON.parse(world.row.state);
   world.trip = () => world.row && JSON.parse(world.row.trip);
   return world;
@@ -243,4 +254,78 @@ it('does not repeat the arrival when the cron already told it or is running', as
 
 it('does not announce an arrival the app assumes before the known arrival time', async () => {
   expect(await makeWorld({ stored: trip, state: onTheWay }).put(86, wayBack)).toEqual([]);
+});
+
+it('tells the contacts about the departure only once when the end of a trip is taken back', async () => {
+  const world = makeWorld();
+  world.searchPage = onlyPerLeg;
+  await world.put(-30, trip);
+  expect((await world.tick(0)).filter((to) => to === FRIEND)).toEqual([FRIEND]);
+  await world.del(1);
+  expect(await world.put(1, trip)).toEqual([]);
+  expect((await world.tick(2)).filter((to) => to === FRIEND)).toEqual([]);
+});
+
+it('does not repeat transfer and exit messages after the end of a trip is taken back', async () => {
+  const world = makeWorld({ stored: trip, state: onTheWay });
+  world.searchPage = onlyPerLeg;
+  expect(await world.tick(40)).toEqual([ME]);
+  await world.del(41);
+  await world.put(41, trip);
+  expect(await world.tick(42)).toEqual([]);
+  expect(await world.tick(79)).toEqual([ME]);
+  expect(await world.tick(95)).toEqual([ME]);
+  await world.del(95);
+  await world.put(95, trip);
+  expect(await world.tick(95)).toEqual([]);
+});
+
+it('sends nothing for an ended trip and closes the countdown once', async () => {
+  const world = makeWorld();
+  world.searchPage = onlyPerLeg;
+  await world.put(-30, trip);
+  expect(await world.del(-9)).toEqual([ME]);
+  expect(await world.del(-9)).toEqual([]);
+  for (const min of [-8, -5, 0]) expect(await world.tick(min)).toEqual([]);
+});
+
+it('removes an ended trip after 10 minutes, counted from the first end', async () => {
+  const world = makeWorld({ stored: trip, state: onTheWay });
+  await world.del(5);
+  await world.del(14);
+  await world.tick(15);
+  expect(world.row).not.toBeNull();
+  await world.tick(16);
+  expect(world.row).toBeNull();
+});
+
+it('sends the start message of a different trip picked after ending one', async () => {
+  const world = makeWorld({ stored: trip, state: onTheWay });
+  await world.del(5);
+  expect(await world.put(6, { ...trip, plan: hhmm(10), ts: DEP + 10 * 60, selectedAt: DEP + 6 * 60, dest: null, legs: null })).toEqual([]);
+  expect((await world.tick(10)).filter((to) => to === FRIEND)).toEqual([FRIEND]);
+});
+
+it('does not announce the arrival of an ended trip when the return is started', async () => {
+  const world = makeWorld({ stored: trip, state: onTheWay });
+  await world.del(95);
+  expect(await world.put(96, { ...wayBack, selectedAt: DEP + 96 * 60 })).toEqual([]);
+});
+
+it('hides an ended trip from the owner and from invited contacts', async () => {
+  const world = makeWorld({ stored: trip, state: onTheWay });
+  world.searchPage = onlyPerLeg;
+  expect((await world.get(5, '/following', FRIEND)).trips).toHaveLength(1);
+  await world.del(5);
+  expect((await world.get(5, '/following', FRIEND)).trips).toEqual([]);
+  expect((await world.get(5, `/follow?owner=${ME}`, FRIEND)).trip).toBeNull();
+  expect((await world.get(5, '/trip', ME)).trip).toBeNull();
+});
+
+it('keeps a trip ended while the cron is running', async () => {
+  const world = makeWorld({ stored: trip, state: { dep: DEP, departed: true } });
+  world.searchPage = onlyPerLeg;
+  world.onSearch = () => world.del(5);
+  expect(await world.tick(5)).toEqual([]);
+  expect(world.state()).toMatchObject({ ended: DEP + 5 * 60 });
 });

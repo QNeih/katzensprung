@@ -26,7 +26,7 @@
 
 import { arrivalStep } from '../src/arrival.js';
 import { cleanLegs, findConnection, isUnknown, ridesOf } from '../src/connection.js';
-import { arrivalUntold, contactStep, countdownStep, inviteStep, nextStopStep, pickedOnBoard, planTs, short, stateAfterEdit } from '../src/notifications.js';
+import { arrivalUntold, contactStep, countdownStep, inviteStep, nextStopStep, pickedOnBoard, planTs, previousTrip, short, stateAfterEdit } from '../src/notifications.js';
 
 const LEGACY = new Set(['c7b9e206e5a96d00ddc7b174b3c8b621', '261a26437a2829b18f972a268b25c598']);
 const IFOPT = /^de:\d{5}:\d{1,6}$/;
@@ -36,6 +36,7 @@ const EKAP = 'https://ekap-web.vrs.de/index.php';
 const UA = { 'User-Agent': 'Mozilla/5.0 (Monitor-App)', 'Accept-Language': 'de' };
 const APP = 'https://qneih.github.io/monitor/';
 const TRIP_TTL = 48 * 3600;
+const ENDED_KEPT_FOR = 600;
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type', 'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE' };
 const now = () => Math.floor(Date.now() / 1000);
@@ -436,8 +437,13 @@ async function removeTrip(env, row) {
   return r.meta.changes > 0;
 }
 
+async function readRunningTrip(env, owner) {
+  const row = await readTrip(env, owner);
+  return row && !JSON.parse(row.state).ended ? row : null;
+}
+
 async function getTrip(env, email) {
-  const row = await env.DB.prepare('SELECT trip, state FROM trips WHERE owner = ?').bind(email).first();
+  const row = await readRunningTrip(env, email);
   return json({ trip: row ? JSON.parse(row.trip) : null, state: row ? JSON.parse(row.state) : null });
 }
 async function putTrip(env, email, { trip }) {
@@ -458,7 +464,7 @@ async function putTrip(env, email, { trip }) {
 }
 async function storeTrip(env, email, trip) {
   const row = await readTrip(env, email);
-  const old = row && JSON.parse(row.trip), oldState = row && JSON.parse(row.state);
+  const { old, oldState } = previousTrip(row && JSON.parse(row.trip), row && JSON.parse(row.state), trip);
   const ctx = await contactContext(env, email, trip);
   const invite = inviteStep(trip, stateAfterEdit(old, trip, oldState, now()), ctx);
   if (!(await replaceTrip(env, email, row, trip, invite.state))) return false;
@@ -475,10 +481,16 @@ function cleanLeg(b) {
 }
 
 async function delTrip(env, email) {
-  const had = await env.DB.prepare('SELECT state FROM trips WHERE owner = ?').bind(email).first();
-  await env.DB.prepare('DELETE FROM trips WHERE owner = ?').bind(email).run();
-  if (had && !JSON.parse(had.state).departed) await pushTo(env, [email], { close: 'countdown' });
-  return json({ ok: true });
+  for (let attempt = 0; attempt < 5; attempt++) if (await endTrip(env, email)) return json({ ok: true });
+  throw new HttpError(409, 'trip is changing');
+}
+async function endTrip(env, email) {
+  const row = await readRunningTrip(env, email);
+  if (!row) return true;
+  const state = JSON.parse(row.state);
+  if (!(await replaceTrip(env, email, row, JSON.parse(row.trip), { ...state, ended: now() }))) return false;
+  if (!state.departed) await pushTo(env, [email], { close: 'countdown' });
+  return true;
 }
 
 // --- Cron: Benachrichtigungen ------------------------------------------------------------------
@@ -505,7 +517,7 @@ async function follow(env, viewer, owner) {
   const ok = await env.DB.prepare('SELECT 1 FROM contacts c JOIN contacts r ON r.owner = c.email AND r.email = c.owner WHERE c.owner = ? AND c.email = ?').bind(owner, viewer).first();
   if (!ok) throw new HttpError(403, 'not a contact');
   const name = (await env.DB.prepare('SELECT name FROM users WHERE email = ?').bind(owner).first())?.name?.split(' ')[0] || owner;
-  const row = await env.DB.prepare('SELECT trip, state FROM trips WHERE owner = ?').bind(owner).first();
+  const row = await readRunningTrip(env, owner);
   const trip = row && JSON.parse(row.trip);
   if (!trip || !trip.invite.map((e) => e.toLowerCase()).includes(viewer)) return json({ name, trip: null });
   const st = JSON.parse(row.state);
@@ -536,7 +548,7 @@ async function following(env, viewer) {
   const n = now(), list = [];
   for (const row of rows) {
     const trip = JSON.parse(row.trip), st = JSON.parse(row.state);
-    if (trip.ret || !trip.invite.map((e) => e.toLowerCase()).includes(viewer)) continue;
+    if (st.ended || trip.ret || !trip.invite.map((e) => e.toLowerCase()).includes(viewer)) continue;
     if (n - trip.selectedAt > TRIP_TTL) continue;
     const dep = st.dep || trip.ts, arrived = st.arrived || (st.arrival && n >= st.arrival);
     if (arrived && n - (st.arrival || 0) > 120) continue;
@@ -551,6 +563,7 @@ async function step(env, row) {
   const trip = JSON.parse(row.trip);
   let st = JSON.parse(row.state);
   if (n - trip.selectedAt > TRIP_TTL) return removeTrip(env, row);
+  if (st.ended) return n - st.ended > ENDED_KEPT_FOR ? removeTrip(env, row) : true;
   if (st.done) return true;
   const ctx = await contactContext(env, owner, trip);
   const outbox = [];

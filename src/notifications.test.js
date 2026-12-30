@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { arrivalStep } from './arrival.js';
-import { contactStep, countdownStep, inviteStep, nextStopStep, stateAfterEdit } from './notifications.js';
+import { contactStep, countdownStep, inviteStep, nextStopStep, previousTrip, stateAfterEdit } from './notifications.js';
 
 const DEP = Date.UTC(2026, 11, 22, 16, 0) / 1000;
 const at = (min) => DEP + min * 60;
@@ -248,5 +248,25 @@ describe('contacts: round trip', () => {
     expect(titles([out, arrived, wayBack, delayed, home].flatMap((s) => s.pushes))).toEqual(['Quinn ist losgefahren', 'Quinn ist angekommen', 'Quinn ist zurück']);
     expect(inviteStep(back, delayed.state, ctx(A, B)).pushes).toEqual([]);
     expect(nextStops({ legs: [ride('1', ['A', 40], ['B', 60], ['C', 70])] }, delayed.state, 60).sent).toEqual(['Nächster Halt: C – aussteigen']);
+  });
+});
+
+describe('what a stored trip still counts for', () => {
+  const told = { [A]: null };
+
+  it('is nothing without a stored trip', () => {
+    expect(previousTrip(null, null, trip())).toEqual({ old: null, oldState: null });
+  });
+
+  it('keeps a running trip and its state, also for another ride', () => {
+    expect(previousTrip(trip(), { told }, trip({ line: '9' }))).toEqual({ old: trip(), oldState: { told } });
+  });
+
+  it('gives an ended trip its state back when the same ride is stored again', () => {
+    expect(previousTrip(trip(), { told, ended: at(5) }, trip())).toEqual({ old: trip(), oldState: { told } });
+  });
+
+  it('forgets an ended trip when another ride is picked', () => {
+    expect(previousTrip(trip(), { told, ended: at(5) }, trip({ selectedAt: at(6) }))).toEqual({ old: null, oldState: null });
   });
 });
