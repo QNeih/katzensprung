@@ -19,7 +19,7 @@ export function planTs(trip) {
 
 const timeAt = (stop) => stop.rt ?? stop.plan;
 
-export const sameRide = (a, b) => a.stopId === b.stopId && a.line === b.line && a.plan === b.plan && a.selectedAt === b.selectedAt;
+const sameRide = (a, b) => a.stopId === b.stopId && a.line === b.line && a.plan === b.plan && a.selectedAt === b.selectedAt;
 
 const minutesLeft = (dep, now) => Math.max(1, Math.round((dep - now) / 60));
 
@@ -38,6 +38,12 @@ const stateAtPick = (trip, now) => ({
 
 const toldContacts = (trip, state) =>
   state.told ?? (state.toldDeparture ? Object.fromEntries(trip.invite.map((email) => [email, state.arrival ?? null])) : {});
+
+export function previousTrip(stored, storedState, trip) {
+  const { ended, ...state } = storedState ?? {};
+  if (!stored || (ended && !sameRide(stored, trip))) return { old: null, oldState: null };
+  return { old: stored, oldState: state };
+}
 
 export function stateAfterEdit(old, trip, state, now) {
   if (!old || !sameRide(old, trip)) return stateAtPick(trip, now);

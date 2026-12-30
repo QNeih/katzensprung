@@ -26,7 +26,7 @@
 
 import { arrivalStep } from '../src/arrival.js';
 import { cleanLegs, findConnection, isUnknown, ridesOf } from '../src/connection.js';
-import { arrivalUntold, contactStep, countdownStep, inviteStep, nextStopStep, pickedOnBoard, planTs, sameRide, short, stateAfterEdit } from '../src/notifications.js';
+import { arrivalUntold, contactStep, countdownStep, inviteStep, nextStopStep, pickedOnBoard, planTs, previousTrip, short, stateAfterEdit } from '../src/notifications.js';
 
 const LEGACY = new Set(['c7b9e206e5a96d00ddc7b174b3c8b621', '261a26437a2829b18f972a268b25c598']);
 const IFOPT = /^de:\d{5}:\d{1,6}$/;
@@ -464,10 +464,7 @@ async function putTrip(env, email, { trip }) {
 }
 async function storeTrip(env, email, trip) {
   const row = await readTrip(env, email);
-  const stored = row && JSON.parse(row.trip);
-  const { ended, ...storedState } = row ? JSON.parse(row.state) : {};
-  const forgotten = !row || (ended && !sameRide(stored, trip));
-  const old = forgotten ? null : stored, oldState = forgotten ? null : storedState;
+  const { old, oldState } = previousTrip(row && JSON.parse(row.trip), row && JSON.parse(row.state), trip);
   const ctx = await contactContext(env, email, trip);
   const invite = inviteStep(trip, stateAfterEdit(old, trip, oldState, now()), ctx);
   if (!(await replaceTrip(env, email, row, trip, invite.state))) return false;
