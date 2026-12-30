@@ -19,7 +19,7 @@ export function planTs(trip) {
 
 const timeAt = (stop) => stop.rt ?? stop.plan;
 
-const sameRide = (a, b) => a.stopId === b.stopId && a.line === b.line && a.plan === b.plan && a.selectedAt === b.selectedAt;
+export const sameRide = (a, b) => a.stopId === b.stopId && a.line === b.line && a.plan === b.plan && a.selectedAt === b.selectedAt;
 
 const minutesLeft = (dep, now) => Math.max(1, Math.round((dep - now) / 60));
 
