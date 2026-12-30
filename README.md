@@ -72,6 +72,8 @@ npm run build    # nach dist/
 npm run demo-gif # docs/demo.gif mit Live-Daten im installierten Chrome aufnehmen
 ```
 
+Jeder Pull Request führt Tests und Build aus, ohne Deploy (`.github/workflows/test.yml`).
+
 Service Worker (`public/sw.js`): immer zuerst Netz, Cache nur offline; Abfahrten nie.
 
 Update-Hinweis: jeder Build schreibt `version.json` (Commit-Kürzel) und trägt dieselbe Version in den Code ein. Die App prüft beim Start, beim Zurückkehren und alle 15 min; ist online eine andere Version, erscheint „Neue Version verfügbar · Aktualisieren“ (lädt neu).
