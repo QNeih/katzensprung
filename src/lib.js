@@ -177,9 +177,15 @@ export async function signOut() {
 }
 
 // Laufenden Sprung an den Worker melden (für die Benachrichtigungen). Ohne Anmeldung: nichts.
+let lastEnd = Promise.resolve();
 export function syncTrip(trip) {
   if (!getAuth()?.token) return;
-  (trip ? api('/trip', {}, { method: 'PUT', body: { trip } }) : api('/trip', {}, { method: 'DELETE' })).catch(() => {});
+  if (!trip) {
+    lastEnd = api('/trip', {}, { method: 'DELETE' }).catch(() => {});
+    return;
+  }
+  const endBefore = lastEnd;
+  endBefore.then(() => (endBefore === lastEnd ? api('/trip', {}, { method: 'PUT', body: { trip } }) : null)).catch(() => {});
 }
 
 // --- Verbindungen ------------------------------------------------------------------------------

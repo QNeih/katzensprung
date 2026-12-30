@@ -101,3 +101,53 @@ describe('switch state', () => {
     expect(await pushState()).toBe('off');
   });
 });
+
+describe('ending a trip and taking it back', () => {
+  async function slowDelete() {
+    const t = setup();
+    const sent = [];
+    const deletes = [];
+    vi.stubGlobal('fetch', vi.fn((url, init) => {
+      sent.push(init.method);
+      const ok = { status: 200, ok: true, json: async () => ({ ok: true }) };
+      if (init.method !== 'DELETE') return Promise.resolve(ok);
+      return new Promise((resolve, reject) => deletes.push({ done: () => resolve(ok), fail: () => reject(new Error('offline')) }));
+    }));
+    const { syncTrip } = await import('./lib.js');
+    return { ...t, sent, deletes, syncTrip };
+  }
+  const settle = () => new Promise((r) => setTimeout(r));
+  const trip = { line: '132' };
+
+  it('sends the trip again only after the end has arrived', async () => {
+    const t = await slowDelete();
+    t.syncTrip(null);
+    t.syncTrip(trip);
+    await settle();
+    expect(t.sent).toEqual(['DELETE']);
+    t.deletes[0].done();
+    await settle();
+    expect(t.sent).toEqual(['DELETE', 'PUT']);
+  });
+
+  it('sends the trip again when the end could not be delivered', async () => {
+    const t = await slowDelete();
+    t.syncTrip(null);
+    t.syncTrip(trip);
+    await settle();
+    t.deletes[0].fail();
+    await settle();
+    expect(t.sent).toEqual(['DELETE', 'PUT']);
+  });
+
+  it('does not send a waiting trip that has been ended again', async () => {
+    const t = await slowDelete();
+    t.syncTrip(null);
+    t.syncTrip(trip);
+    t.syncTrip(null);
+    t.deletes[1].done();
+    t.deletes[0].done();
+    await settle();
+    expect(t.sent).toEqual(['DELETE', 'DELETE']);
+  });
+});
