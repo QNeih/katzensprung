@@ -189,13 +189,16 @@ async function route(from, to, t, arr) {
   });
   const r = await fetch(`${VRS}/fahrplanauskunft?${p}`, { headers: UA });
   if (!r.ok) throw new Error(`vrs ${r.status}`);
-  return parseRoutes(await r.text(), date);
+  return parseRoutes(await r.text(), date, t);
 }
+
+const DAY = 86400;
+const onNearestDay = (ts, reference) => ts + Math.round((reference - ts) / DAY) * DAY;
 
 // Zerlegt das HTML der VRS-Verbindungsauskunft. Aufbau je Verbindung:
 // <div id="route-details-N"> … <div class="route-segments"> je Teilstrecke (Fahrt oder Fußweg) …
 // Segmente: origin (ab), line (Linie + Richtung), intermediates (ab), destination (an).
-export function parseRoutes(html, date) {
+export function parseRoutes(html, date, searchedAt) {
   const routes = [];
   const parts = html.split(/<div id="route-details-\d+"/).slice(1);
   for (const part of parts) {
@@ -203,10 +206,10 @@ export function parseRoutes(html, date) {
     const legs = [];
     let prev = null; // für Tageswechsel
     const ts = (hhmm) => {
-      let v = berlinTs(date, hhmm);
-      if (prev !== null) while (v < prev - 12 * 3600) v += 86400;
-      prev = v;
-      return v;
+      const v = berlinTs(date, hhmm);
+      if (prev !== null) prev = onNearestDay(v, prev);
+      else prev = v < searchedAt - DAY / 2 ? v + DAY : v;
+      return prev;
     };
     for (const seg of body.split('<div class="route-segments').slice(1)) {
       const line = seg.match(/Linie ([^<]+)<\/a>\s*<\/strong>\s*Richtung:\s*([^<]+)</);
@@ -220,7 +223,7 @@ export function parseRoutes(html, date) {
         if (!time) continue;
         const shown = ts(time[3]);
         const hasRt = time[1] === 'punctual' || time[1] === 'delayed' || time[2] === 'pünktlich' || time[2] === 'verspätet';
-        const plan = sched ? ts(sched[1]) : shown;
+        const plan = sched ? onNearestDay(berlinTs(date, sched[1]), shown) : shown;
         const [, rawName = '', place = ''] = name;
         const pm = rawName.match(/^(.*?)\s*\(Gleis ([^)]+)\)$/);
         stops.push({

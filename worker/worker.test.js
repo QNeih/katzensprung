@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import worker from './worker.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import worker, { parseRoutes } from './worker.js';
 
 const DEP = Date.UTC(2026, 11, 22, 16, 0) / 1000;
 const id = (n) => `de:05315:${n}`;
@@ -86,7 +86,7 @@ function makeWorld({ stored = null, state = {}, phone = 'android' } = {}) {
     world.onSearch = null;
     if (during) await during();
     const q = (name) => u.searchParams.get(`tx_vrsinfo_pi_connection[${name}]`);
-    return world.searchPage(q('originId'), q('destinationId'));
+    return world.searchPage(q('originId'), q('destinationId'), q('time'));
   }));
   const run = async (min, request) => {
     vi.setSystemTime((DEP + min * 60) * 1000);
@@ -366,4 +366,36 @@ it('keeps a ride last seen late in the connection search running for the contact
   const sent = await sentByMinute(world, 1, 68, (min) => { world.searchPage = min <= 30 ? delayed : lacking; });
   expect(sent).toEqual({ [ME]: [1, 65], [FRIEND]: [1, 67] });
   expect(world.state()).toMatchObject({ arrived: true, done: true });
+});
+
+describe('a ride planned at 23:50 that runs 25 minutes late', () => {
+  const night = 410;
+  const afterMidnight = (min) => DEP + (night + min) * 60;
+  const html = page(ride('132', [1, night, 25], [11, night + 40, 25], [2, night + 42, 25]));
+  const expected = [0, 40, 42].map((min) => ({ plan: afterMidnight(min), rt: afterMidnight(min + 25) }));
+  const timesOf = (routes) => routes[0].legs[0].stops.map(({ plan, rt }) => ({ plan, rt }));
+
+  it('gets the right days from a search before midnight', () => {
+    expect(timesOf(parseRoutes(html, '22.12.2026', afterMidnight(-1)))).toEqual(expected);
+  });
+
+  it('gets the right days from a search after midnight', () => {
+    expect(timesOf(parseRoutes(html, '23.12.2026', afterMidnight(24)))).toEqual(expected);
+  });
+
+  it('keeps a stop without a live time on the day before when the stop before it shows a time after midnight', () => {
+    const partly = page(ride('132', [1, night, 25], [11, night + 5], [2, night + 42, 25]));
+    expect(timesOf(parseRoutes(partly, '23.12.2026', afterMidnight(24))).map(({ plan }) => plan)).toEqual([0, 5, 42].map(afterMidnight));
+  });
+
+  it('sends the exit message and arrives at the late times', async () => {
+    const leg = { ...trip.legs[0], dep: afterMidnight(0), arr: afterMidnight(42) };
+    const world = makeWorld({ stored: { ...direct, plan: hhmm(night), ts: leg.dep, selectedAt: leg.dep - 600, legs: [leg] } });
+    const sent = await sentByMinute(world, night + 1, night + 68, (min) => {
+      const listedAt = min <= night + 20 ? '23:49' : '00:14';
+      world.searchPage = (from, to, time) => (time === listedAt ? new Response(html) : lacking());
+    });
+    expect(sent).toEqual({ [ME]: [night + 1, night + 65], [FRIEND]: [night + 1, night + 67] });
+    expect(world.state()).toMatchObject({ arrival: afterMidnight(67), arrived: true, done: true });
+  });
 });
