@@ -60,25 +60,71 @@ export const isUnknown = ({ live, gone }) => !live && !gone;
 
 const searchBefore = (dep) => dep - 60;
 
-async function findLegs(fetchRoutes, legs) {
-  const answers = await Promise.allSettled(legs.map(async (leg) => {
-    const routes = await fetchRoutes({ from: leg.from.id, to: leg.to.id, t: searchBefore(leg.dep) });
-    return routes.find((r) => sameLegs(r, [leg])) || null;
-  }));
+const VERY_LATE = 600;
+const KEPT_UNSEEN = 3600;
+
+const delayOf = (ride) => {
+  const s = ride.stops.find((x) => x.rt != null);
+  return s ? s.rt - s.plan : null;
+};
+
+const recordFor = (seen, i, leg) => (seen?.[i] && sameLegs({ legs: [seen[i].ride] }, [leg]) ? seen[i] : null);
+
+const sighting = (ride, earlier, now) => {
+  const delay = delayOf(ride);
+  if (delay === null) return earlier && { ...earlier, at: now };
+  return delay >= VERY_LATE ? { at: now, ride } : null;
+};
+
+const orNothing = (seen) => (Object.keys(seen).length ? seen : undefined);
+const byLeg = (records) => orNothing(Object.fromEntries(records.flatMap((r, i) => (r ? [[i, r]] : []))));
+
+const delayed = (ride, delay) => ({ ...ride, stops: ride.stops.map((s) => ({ ...s, rt: s.rt ?? s.plan + delay })) });
+
+export function sightDeparture(seen, trip, dep, at) {
+  const [leg] = cleanLegs(trip.legs) || [];
+  if (!leg) return seen;
+  const next = { ...seen };
+  const delay = dep - leg.dep;
+  if (delay >= VERY_LATE) next[0] = { at, ride: { ...delayed(routeFromLegs([leg]).legs[0], delay), stopsUnknown: true } };
+  else delete next[0];
+  return orNothing(next);
+}
+
+async function searchLeg(fetchRoutes, leg, dep) {
+  const routes = await fetchRoutes({ from: leg.from.id, to: leg.to.id, t: searchBefore(dep) });
+  const route = routes.find((r) => sameLegs(r, [leg]));
+  return route ? ridesOf(route)[0] : null;
+}
+
+async function findLeg(fetchRoutes, leg, record, now) {
+  let ride = await searchLeg(fetchRoutes, leg, leg.dep);
+  if (!ride && record) {
+    const delay = delayOf(record.ride);
+    ride = await searchLeg(fetchRoutes, leg, leg.dep + delay).catch(() => null);
+    if (!ride && now - record.at < KEPT_UNSEEN) return { ride: delayed(record.ride, delay), record };
+  }
+  return ride ? { ride, record: sighting(ride, record, now) } : { ride: null, record };
+}
+
+async function findLegs(fetchRoutes, legs, records, now) {
+  const answers = await Promise.allSettled(legs.map((leg, i) => findLeg(fetchRoutes, leg, records[i], now)));
   const answered = answers.filter((a) => a.status === 'fulfilled').map((a) => a.value);
   return {
-    rides: answered.filter(Boolean).flatMap(ridesOf),
-    gone: answered.includes(null),
+    rides: answered.map((a) => a.ride).filter(Boolean),
+    gone: answered.some((a) => !a.ride),
+    seen: byLeg(answers.map((a, i) => (a.status === 'fulfilled' ? a.value.record : records[i]))),
   };
 }
 
-export async function findConnection(fetchRoutes, trip, startTs) {
+export async function findConnection(fetchRoutes, trip, startTs, { seen, now = Math.floor(Date.now() / 1000) } = {}) {
   const stored = cleanLegs(trip.legs);
-  if (!stored) return { ...followConnection(await fetchRoutes({ t: startTs }), trip), gone: false };
+  if (!stored) return { ...followConnection(await fetchRoutes({ t: startTs }), trip), gone: false, seen };
+  const records = stored.map((leg, i) => recordFor(seen, i, leg));
   const routes = await fetchRoutes({ t: searchBefore(stored[0].dep) }).catch(() => []);
   const whole = followConnection(routes, trip);
-  if (whole.running) return { ...whole, gone: false };
-  const { rides, gone } = await findLegs(fetchRoutes, stored);
-  if (rides.length === stored.length) return { route: { legs: rides }, running: true, live: true, gone: false };
-  return { ...whole, gone };
+  if (whole.running) return { ...whole, gone: false, seen: byLeg(ridesOf(whole.route).map((ride, i) => sighting(ride, records[i], now))) };
+  const found = await findLegs(fetchRoutes, stored, records, now);
+  if (found.rides.length === stored.length) return { route: { legs: found.rides }, running: true, live: true, gone: false, seen: found.seen };
+  return { ...whole, gone: found.gone, seen: found.seen };
 }

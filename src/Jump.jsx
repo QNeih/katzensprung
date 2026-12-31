@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, countdown, hhmm, shortName, tripFromLeg, useAuth, useNow, usePoll } from './lib.js';
+import { api, countdown, hhmm, nowS, shortName, tripFromLeg, useAuth, useNow, usePoll, useStored } from './lib.js';
 import { pickReturn, settleArrival, withDestination } from './arrival.js';
-import { findConnection, followConnection, isUnknown, legsOfRoute } from './connection.js';
+import { findConnection, followConnection, isUnknown, legsOfRoute, sightDeparture } from './connection.js';
 import { planTs } from './notifications.js';
 import StopSearch from './StopSearch.jsx';
 import { collapsedCount } from './stops.js';
@@ -151,10 +151,14 @@ function StopRow({ s, onClick, mark, passed }) {
 function Journey({ trip, setTrip, now, onClear, onArrival, backOpen, onCloseBack }) {
   const [route, setRoute] = useState(null);
   const [err, setErr] = useState('');
+  const [sighted, setSighted] = useStored('sighted', null);
   usePoll(() => {
-    findConnection(({ from = trip.stopId, to = trip.dest.id, t }) => api('/route', { from, to, t }).then((d) => d.routes), trip, searchTs(trip))
+    const key = `${trip.selectedAt}|${trip.dest.id}`;
+    const seen = sighted?.trip === key ? sighted.seen : sightDeparture(undefined, trip, trip.ts, trip.selectedAt);
+    findConnection(({ from = trip.stopId, to = trip.dest.id, t }) => api('/route', { from, to, t }).then((d) => d.routes), trip, searchTs(trip), { seen, now: nowS() })
       .then((found) => {
         const { route: r, running, gone } = found;
+        if (trip.legs) setSighted({ trip: key, seen: found.seen });
         if (!r) throw new Error('Keine passende Verbindung');
         setRoute((shown) => (isUnknown(found) && shown ? { ...shown, gone } : { ...r, matched: running, gone })); setErr('');
       })

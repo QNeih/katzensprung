@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findConnection, followConnection, legsOfRoute } from './connection.js';
+import { findConnection, followConnection, legsOfRoute, sightDeparture } from './connection.js';
 import depOnly from './fixtures/connection-depOnly.json';
 import gone from './fixtures/connection-gone.json';
 import legsOnly from './fixtures/connection-legsOnly.json';
@@ -165,5 +165,86 @@ describe('findConnection by legs', () => {
     calls.length = 0;
     await findConnection(counted(async () => [threeLegs]), trip, T - 300);
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe('findConnection with a very late ride', () => {
+  const at = (min) => T + min * 60;
+  const halt = (id, min, delay) => ({ id, name: id, plan: at(min), rt: delay == null ? null : at(min + delay) });
+  const late = (delay) => ({ legs: [{ type: 'ride', line: '132', direction: 'X', stops: [halt('A', 0, delay), halt('M', 20, delay), halt('B', 42, delay)] }] });
+  const trip = { stopId: 'A', line: '132', plan: hhmmBerlin(T), ts: T, dest: { id: 'B' }, legs: legsOfRoute(late(null)) };
+  const seenAt = async (min, delay) => (await findConnection(async () => [late(delay)], trip, T - 300, { now: at(min) })).seen;
+  const calls = [];
+  const lacking = async (q) => { calls.push(q.t); return []; };
+  const onlyAround = (min, route) => async (q) => { calls.push(q.t); return q.t === at(min) - 60 ? [route] : []; };
+  const check = (search, seen, min) => { calls.length = 0; return findConnection(search, trip, T - 300, { seen, now: at(min) }); };
+  const timesOf = (found) => found.route.legs[0].stops.map((s) => s.rt);
+
+  it('keeps it running on the last known delay with one extra search', async () => {
+    const seen = await seenAt(10, 25);
+    const found = await check(lacking, seen, 69);
+    expect(found).toMatchObject({ running: true, live: true, gone: false, seen });
+    expect(timesOf(found)).toEqual([at(25), at(45), at(67)]);
+    expect(calls).toEqual([at(0) - 60, at(0) - 60, at(25) - 60]);
+  });
+
+  it('counts it as gone 60 minutes after it was last seen', async () => {
+    const found = await check(lacking, await seenAt(10, 25), 70);
+    expect(found).toMatchObject({ running: false, live: false, gone: true });
+  });
+
+  it('uses the live times when the extra search finds it', async () => {
+    const found = await check(onlyAround(25, late(31)), await seenAt(10, 25), 80);
+    expect(found).toMatchObject({ running: true, live: true, gone: false });
+    expect(timesOf(found)).toEqual([at(31), at(51), at(73)]);
+    expect(found.seen[0].at).toBe(at(80));
+  });
+
+  it('counts a ride last seen on time as gone at once, without an extra search', async () => {
+    const seen = await seenAt(10, 9);
+    expect(seen).toBeUndefined();
+    const found = await check(lacking, seen, 11);
+    expect(found.gone).toBe(true);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('forgets the delay when the ride is seen less than 10 minutes late again', async () => {
+    const found = await check(async () => [late(5)], await seenAt(10, 25), 20);
+    expect(found.seen).toBeUndefined();
+  });
+
+  it('keeps the last known delay when the ride is seen without a live time', async () => {
+    const seen = await seenAt(10, 25);
+    const without = await check(async () => [late(null)], seen, 40);
+    expect(without.seen[0].at).toBe(at(40));
+    expect(seen[0].at).toBe(at(10));
+    expect(timesOf(await check(lacking, without.seen, 99))).toEqual([at(25), at(45), at(67)]);
+  });
+
+  it('keeps it running when the extra search fails', async () => {
+    let n = 0;
+    const search = async () => { if (++n === 3) throw new Error('timeout'); return []; };
+    expect(await check(search, await seenAt(10, 25), 30)).toMatchObject({ running: true, gone: false });
+  });
+
+  it('stays unclear without an extra search when the first search of the leg fails', async () => {
+    const seen = await seenAt(10, 25);
+    let n = 0;
+    const found = await check(async () => { n++; throw new Error('timeout'); }, seen, 30);
+    expect(found).toMatchObject({ running: false, live: false, gone: false, seen });
+    expect(n).toBe(2);
+  });
+
+  it('never uses the delay of another destination', async () => {
+    const elsewhere = { ...trip, dest: { id: 'M' }, legs: [{ ...trip.legs[0], to: { id: 'M', name: 'M' }, arr: at(20) }] };
+    const found = await findConnection(lacking, elsewhere, T - 300, { seen: await seenAt(10, 25), now: at(20) });
+    expect(found).toMatchObject({ gone: true, seen: undefined });
+  });
+
+  it('keeps a first sighting from the departure time of a very late ride only', async () => {
+    const seen = sightDeparture(undefined, trip, at(25), at(10));
+    expect(timesOf(await check(lacking, seen, 30))).toEqual([at(25), at(67)]);
+    expect(sightDeparture(seen, trip, at(9), at(12))).toBeUndefined();
+    expect(sightDeparture(seen, { ...trip, legs: null }, at(9), at(12))).toBe(seen);
   });
 });

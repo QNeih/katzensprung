@@ -1,4 +1,4 @@
-import { hhmm, ridesOf } from './connection.js';
+import { hhmm, ridesOf, sightDeparture } from './connection.js';
 
 const COUNTDOWN_FROM_MIN = 10;
 const ALERT_AT_MIN = 5;
@@ -31,10 +31,14 @@ function changesAlreadyMade(trip, now) {
   return Object.fromEntries(legs.slice(0, -1).flatMap((leg, i) => (leg.arr + delay <= now ? [[`${leg.to.id}|${i}`, true]] : [])));
 }
 
-const stateAtPick = (trip, now) => ({
-  ...(minutesLeft(trip.ts, now) <= ALERT_AT_MIN && { alerted: true, appleDep: trip.ts }),
-  ...(pickedOnBoard(trip) && { transfers: changesAlreadyMade(trip, now) }),
-});
+const stateAtPick = (trip, now) => {
+  const seen = sightDeparture(undefined, trip, trip.ts, trip.selectedAt);
+  return {
+    ...(minutesLeft(trip.ts, now) <= ALERT_AT_MIN && { alerted: true, appleDep: trip.ts }),
+    ...(pickedOnBoard(trip) && { transfers: changesAlreadyMade(trip, now) }),
+    ...(seen && { seen }),
+  };
+};
 
 const toldContacts = (trip, state) =>
   state.told ?? (state.toldDeparture ? Object.fromEntries(trip.invite.map((email) => [email, state.arrival ?? null])) : {});
@@ -86,8 +90,8 @@ export function countdownStep(trip, state, dep, now) {
 
 export function nextStopStep(state, route, now) {
   const rides = ridesOf(route);
-  const isNext = ({ stops }) => {
-    const before = stops.at(-2);
+  const isNext = ({ stops, stopsUnknown }) => {
+    const before = stopsUnknown ? null : stops.at(-2);
     return now >= timeAt(stops[0]) && ((before && now >= timeAt(before)) || now >= timeAt(stops.at(-1)) - NEXT_STOP_LEAD);
   };
   const pushes = [];
