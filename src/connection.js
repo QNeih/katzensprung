@@ -70,16 +70,18 @@ const delayOf = (ride) => {
 
 const recordFor = (seen, i, leg) => (seen?.[i] && sameLegs({ legs: [seen[i].ride] }, [leg]) ? seen[i] : null);
 
-const sighting = (ride, earlier, now) => {
-  const delay = delayOf(ride);
-  if (delay === null) return earlier && { ...earlier, at: now };
-  return delay >= VERY_LATE ? { at: now, ride } : null;
-};
+const sighting = (ride, now) => (delayOf(ride) >= VERY_LATE ? { at: now, ride } : null);
 
 const orNothing = (seen) => (Object.keys(seen).length ? seen : undefined);
 const byLeg = (records) => orNothing(Object.fromEntries(records.flatMap((r, i) => (r ? [[i, r]] : []))));
 
 const delayed = (ride, delay) => ({ ...ride, stops: ride.stops.map((s) => ({ ...s, rt: s.rt ?? s.plan + delay })) });
+const withKnownDelay = (ride, record) => (record ? delayed(ride, delayOf(ride) ?? delayOf(record.ride)) : ride);
+
+function withKnownDelays(route, records) {
+  const rides = ridesOf(route);
+  return { ...route, legs: route.legs.map((l) => (l.type === 'ride' ? withKnownDelay(l, records[rides.indexOf(l)]) : l)) };
+}
 
 export function sightDeparture(seen, trip, dep, at) {
   const [leg] = cleanLegs(trip.legs) || [];
@@ -91,24 +93,52 @@ export function sightDeparture(seen, trip, dep, at) {
   return orNothing(next);
 }
 
+export const sightAtPick = (trip) => sightDeparture(undefined, trip, trip.ts, trip.selectedAt);
+
+export function mergeSeen(own, trip, answer) {
+  const other = answer?.trip;
+  if (!other || other.selectedAt !== trip.selectedAt || other.dest?.id !== trip.dest?.id) return own;
+  const merged = { ...own };
+  for (const [i, record] of Object.entries(answer.state?.seen || {})) if (!(merged[i]?.at >= record.at)) merged[i] = record;
+  return orNothing(merged);
+}
+
+export function inTurn() {
+  let running = false, waiting = null;
+  return async function run(check) {
+    if (running) { waiting = check; return; }
+    running = true;
+    try { await check(); } finally {
+      running = false;
+      const next = waiting;
+      waiting = null;
+      if (next) run(next);
+    }
+  };
+}
+
 async function searchLeg(fetchRoutes, leg, dep) {
   const routes = await fetchRoutes({ from: leg.from.id, to: leg.to.id, t: searchBefore(dep) });
   const route = routes.find((r) => sameLegs(r, [leg]));
   return route ? ridesOf(route)[0] : null;
 }
 
-async function findLeg(fetchRoutes, leg, record, now) {
+async function findLeg(fetchRoutes, leg, record, now, isLast) {
   let ride = await searchLeg(fetchRoutes, leg, leg.dep);
   if (!ride && record) {
     const delay = delayOf(record.ride);
     ride = await searchLeg(fetchRoutes, leg, leg.dep + delay).catch(() => null);
-    if (!ride && now - record.at < KEPT_UNSEEN) return { ride: delayed(record.ride, delay), record };
+    const kept = delayed(record.ride, delay);
+    const finished = !isLast && now >= kept.stops.at(-1).rt;
+    if (!ride && (finished || now - record.at < KEPT_UNSEEN)) return { ride: kept, record };
   }
-  return ride ? { ride, record: sighting(ride, record, now) } : { ride: null, record };
+  if (!ride) return { ride: null, record };
+  const found = withKnownDelay(ride, record);
+  return { ride: found, record: sighting(found, now) };
 }
 
 async function findLegs(fetchRoutes, legs, records, now) {
-  const answers = await Promise.allSettled(legs.map((leg, i) => findLeg(fetchRoutes, leg, records[i], now)));
+  const answers = await Promise.allSettled(legs.map((leg, i) => findLeg(fetchRoutes, leg, records[i], now, i === legs.length - 1)));
   const answered = answers.filter((a) => a.status === 'fulfilled').map((a) => a.value);
   return {
     rides: answered.map((a) => a.ride).filter(Boolean),
@@ -123,7 +153,10 @@ export async function findConnection(fetchRoutes, trip, startTs, { seen, now = M
   const records = stored.map((leg, i) => recordFor(seen, i, leg));
   const routes = await fetchRoutes({ t: searchBefore(stored[0].dep) }).catch(() => []);
   const whole = followConnection(routes, trip);
-  if (whole.running) return { ...whole, gone: false, seen: byLeg(ridesOf(whole.route).map((ride, i) => sighting(ride, records[i], now))) };
+  if (whole.running) {
+    const route = withKnownDelays(whole.route, records);
+    return { ...whole, route, gone: false, seen: byLeg(ridesOf(route).map((ride) => sighting(ride, now))) };
+  }
   const found = await findLegs(fetchRoutes, stored, records, now);
   if (found.rides.length === stored.length) return { route: { legs: found.rides }, running: true, live: true, gone: false, seen: found.seen };
   return { ...whole, gone: found.gone, seen: found.seen };

@@ -1,4 +1,4 @@
-import { hhmm, ridesOf, sightDeparture } from './connection.js';
+import { hhmm, ridesOf, sightAtPick } from './connection.js';
 
 const COUNTDOWN_FROM_MIN = 10;
 const ALERT_AT_MIN = 5;
@@ -32,7 +32,7 @@ function changesAlreadyMade(trip, now) {
 }
 
 const stateAtPick = (trip, now) => {
-  const seen = sightDeparture(undefined, trip, trip.ts, trip.selectedAt);
+  const seen = sightAtPick(trip);
   return {
     ...(minutesLeft(trip.ts, now) <= ALERT_AT_MIN && { alerted: true, appleDep: trip.ts }),
     ...(pickedOnBoard(trip) && { transfers: changesAlreadyMade(trip, now) }),

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, countdown, hhmm, nowS, shortName, tripFromLeg, useAuth, useNow, usePoll, useStored } from './lib.js';
+import { api, countdown, getAuth, hhmm, nowS, read, shortName, tripFromLeg, useAuth, useNow, usePoll, write } from './lib.js';
 import { pickReturn, settleArrival, withDestination } from './arrival.js';
-import { findConnection, followConnection, isUnknown, legsOfRoute, sightDeparture } from './connection.js';
+import { findConnection, followConnection, inTurn, isUnknown, legsOfRoute, mergeSeen, sightAtPick } from './connection.js';
 import { planTs } from './notifications.js';
 import StopSearch from './StopSearch.jsx';
 import { collapsedCount } from './stops.js';
@@ -148,22 +148,39 @@ function StopRow({ s, onClick, mark, passed }) {
   );
 }
 
+const ROUTE_TIMEOUT = 10000;
+const WORKER_SEEN_TIMEOUT = 3000;
+
+const tripKey = (trip) => `${trip.selectedAt}|${trip.dest.id}`;
+
+async function lastSeen(trip) {
+  const answer = trip.legs && getAuth()?.token ? await api('/trip', {}, { timeout: WORKER_SEEN_TIMEOUT }).catch(() => null) : null;
+  const sighted = read('sighted', null);
+  return mergeSeen(sighted?.trip === tripKey(trip) ? sighted.seen : sightAtPick(trip), trip, answer);
+}
+
 function Journey({ trip, setTrip, now, onClear, onArrival, backOpen, onCloseBack }) {
   const [route, setRoute] = useState(null);
   const [err, setErr] = useState('');
-  const [sighted, setSighted] = useStored('sighted', null);
-  usePoll(() => {
-    const key = `${trip.selectedAt}|${trip.dest.id}`;
-    const seen = sighted?.trip === key ? sighted.seen : sightDeparture(undefined, trip, trip.ts, trip.selectedAt);
-    findConnection(({ from = trip.stopId, to = trip.dest.id, t }) => api('/route', { from, to, t }).then((d) => d.routes), trip, searchTs(trip), { seen, now: nowS() })
-      .then((found) => {
-        const { route: r, running, gone } = found;
-        if (trip.legs) setSighted({ trip: key, seen: found.seen });
-        if (!r) throw new Error('Keine passende Verbindung');
-        setRoute((shown) => (isUnknown(found) && shown ? { ...shown, gone } : { ...r, matched: running, gone })); setErr('');
-      })
-      .catch((e) => setErr(e.message));
-  }, [trip.stopId, trip.dest.id, trip.plan, trip.legs], { at: [5, 35] });
+  const [checkInTurn] = useState(inTurn);
+  const shownTrip = useRef(null);
+  const key = tripKey(trip);
+  useEffect(() => { shownTrip.current = key; return () => { shownTrip.current = null; }; }, [key]);
+  const check = async () => {
+    const outdated = () => shownTrip.current !== key;
+    if (outdated()) return;
+    try {
+      const seen = await lastSeen(trip);
+      const search = ({ from = trip.stopId, to = trip.dest.id, t }) => api('/route', { from, to, t }, { timeout: ROUTE_TIMEOUT }).then((d) => d.routes);
+      const found = await findConnection(search, trip, searchTs(trip), { seen, now: nowS() });
+      if (outdated()) return;
+      const { route: r, running, gone } = found;
+      if (trip.legs) write('sighted', { trip: key, seen: found.seen });
+      if (!r) throw new Error('Keine passende Verbindung');
+      setRoute((shown) => (isUnknown(found) && shown ? { ...shown, gone } : { ...r, matched: running, gone })); setErr('');
+    } catch (e) { if (!outdated()) setErr(e.message); }
+  };
+  usePoll(() => checkInTurn(check), [trip.stopId, trip.dest.id, trip.plan, trip.legs], { at: [5, 35] });
   useEffect(() => { if (route?.matched && !trip.legs) setTrip({ ...trip, legs: legsOfRoute(route) }); }, [route?.matched, !!trip.legs]);
 
   const ridesAll = route?.legs.filter((l) => l.type === 'ride');

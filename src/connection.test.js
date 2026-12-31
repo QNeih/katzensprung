@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findConnection, followConnection, legsOfRoute, sightDeparture } from './connection.js';
+import { findConnection, followConnection, inTurn, legsOfRoute, mergeSeen, sightAtPick, sightDeparture } from './connection.js';
 import depOnly from './fixtures/connection-depOnly.json';
 import gone from './fixtures/connection-gone.json';
 import legsOnly from './fixtures/connection-legsOnly.json';
@@ -241,10 +241,99 @@ describe('findConnection with a very late ride', () => {
     expect(found).toMatchObject({ gone: true, seen: undefined });
   });
 
+  it('fills the missing live times with the last known delay when the whole search finds it without any', async () => {
+    const walk = { type: 'walk', minutes: 3, stops: [] };
+    const found = await check(async () => [{ legs: [walk, ...late(null).legs] }], await seenAt(10, 25), 40);
+    expect(found.route.legs[0]).toEqual(walk);
+    expect(found.route.legs[1].stops.map((s) => s.rt)).toEqual([at(25), at(45), at(67)]);
+  });
+
+  it('fills the missing live times with the last known delay when the search of its leg finds it without any', async () => {
+    const found = await check(onlyAround(25, late(null)), await seenAt(10, 25), 40);
+    expect(timesOf(found)).toEqual([at(25), at(45), at(67)]);
+  });
+
+  it('fills stops without a live time with the delay the ride shows now', async () => {
+    const partly = { legs: [{ ...late(31).legs[0], stops: [halt('A', 0, 31), halt('M', 20), halt('B', 42)] }] };
+    expect(timesOf(await check(async () => [partly], await seenAt(10, 25), 40))).toEqual([at(31), at(51), at(73)]);
+  });
+
+  it('adds no live times to a ride without a record', async () => {
+    expect(timesOf(await check(async () => [late(null)], undefined, 40))).toEqual([null, null, null]);
+  });
+
+  it('keeps an earlier leg after its 60 minutes once its last known arrival has passed, but not before', async () => {
+    const onward = { legs: [{ type: 'ride', line: '7', direction: 'X', stops: [halt('B', 80, 0), halt('C', 140, 0)] }] };
+    const both = { ...trip, dest: { id: 'C' }, legs: legsOfRoute({ legs: [...late(null).legs, ...onward.legs] }) };
+    const search = async ({ from }) => (from === 'B' ? [onward] : []);
+    const checkBoth = async (seenMin, min) => findConnection(search, both, T - 300, { seen: await seenAt(seenMin, 25), now: at(min) });
+    expect(await checkBoth(30, 138)).toMatchObject({ running: true, gone: false });
+    expect(await checkBoth(5, 66)).toMatchObject({ running: false, gone: true });
+  });
+
   it('keeps a first sighting from the departure time of a very late ride only', async () => {
     const seen = sightDeparture(undefined, trip, at(25), at(10));
     expect(timesOf(await check(lacking, seen, 30))).toEqual([at(25), at(67)]);
     expect(sightDeparture(seen, trip, at(9), at(12))).toBeUndefined();
     expect(sightDeparture(seen, { ...trip, legs: null }, at(9), at(12))).toBe(seen);
+  });
+
+  it('takes the departure at pick time as the first sighting', () => {
+    const picked = { ...trip, ts: at(25), selectedAt: at(10) };
+    expect(sightAtPick(picked)).toEqual(sightDeparture(undefined, picked, at(25), at(10)));
+  });
+});
+
+describe('mergeSeen', () => {
+  const trip = { selectedAt: T, dest: { id: 'B' } };
+  const own = { 0: { at: 10, ride: 'own' }, 1: { at: 30, ride: 'own' } };
+  const seen = { 0: { at: 20, ride: 'worker' }, 1: { at: 20, ride: 'worker' }, 2: { at: 5, ride: 'worker' } };
+
+  it('takes the later record per leg', () => {
+    expect(mergeSeen(own, trip, { trip, state: { seen } })).toEqual({ 0: seen[0], 1: own[1], 2: seen[2] });
+  });
+
+  it('works when only one side has records', () => {
+    expect(mergeSeen(undefined, trip, { trip, state: { seen } })).toEqual(seen);
+    expect(mergeSeen(own, trip, { trip, state: {} })).toEqual(own);
+    expect(mergeSeen(undefined, trip, { trip, state: {} })).toBeUndefined();
+  });
+
+  it('ignores the records of another trip or destination, and a missing answer', () => {
+    expect(mergeSeen(own, trip, { trip: { ...trip, selectedAt: T + 1 }, state: { seen } })).toBe(own);
+    expect(mergeSeen(own, trip, { trip: { ...trip, dest: null }, state: { seen } })).toBe(own);
+    expect(mergeSeen(own, trip, { trip: null, state: null })).toBe(own);
+    expect(mergeSeen(own, trip, null)).toBe(own);
+  });
+});
+
+describe('inTurn', () => {
+  const settle = () => new Promise((resolve) => setTimeout(resolve));
+  const heldCheck = (log, name) => {
+    let end;
+    const held = new Promise((resolve, reject) => { end = { resolve, reject }; });
+    return { check: () => { log.push(name); return held; }, ...end };
+  };
+
+  it('starts a check only after the one before it ended, and only the newest of those that waited', async () => {
+    const log = [], run = inTurn(), first = heldCheck(log, 'first');
+    run(first.check);
+    run(async () => log.push('second'));
+    run(async () => log.push('third'));
+    await settle();
+    expect(log).toEqual(['first']);
+    first.resolve();
+    await settle();
+    expect(log).toEqual(['first', 'third']);
+  });
+
+  it('goes on after a check that failed', async () => {
+    const log = [], run = inTurn(), first = heldCheck(log, 'first');
+    const failed = expect(run(first.check)).rejects.toThrow('timeout');
+    run(async () => log.push('second'));
+    first.reject(new Error('timeout'));
+    await failed;
+    await settle();
+    expect(log).toEqual(['first', 'second']);
   });
 });

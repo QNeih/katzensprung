@@ -368,6 +368,27 @@ it('keeps a ride last seen late in the connection search running for the contact
   expect(world.state()).toMatchObject({ arrived: true, done: true });
 });
 
+it('sends the exit message of the next leg after the very late first leg was unseen for over 60 minutes', async () => {
+  const onward = ride('7', [2, 80], [12, 138], [3, 140]);
+  const leg = { ...trip.legs[1], dep: DEP + 80 * 60, arr: DEP + 140 * 60 };
+  const world = makeWorld({ stored: { ...trip, dest: { id: id(3), name: 'Halt 3' }, legs: [trip.legs[0], leg] } });
+  const firstLeg = page(ride('132', [1, 0, 25], [11, 40, 25], [2, 42, 25]));
+  const sent = await sentByMinute(world, 1, 141, (min) => {
+    world.searchPage = (from, to) => {
+      if (from === id(2)) return new Response(page(onward));
+      return to === id(2) && min <= 30 ? new Response(firstLeg) : lacking();
+    };
+  });
+  expect(sent).toEqual({ [ME]: [1, 65, 138], [FRIEND]: [1, 140] });
+});
+
+it('does not tell the contacts an early arrival when a very late ride is listed again without live times', async () => {
+  const world = makeWorld({ stored: direct });
+  const listed = (delay, name = 'punctual') => () => new Response(page(ride('132', [1, 0, delay], [11, 40, delay], [2, 42, delay])).replaceAll('class="punctual" title="pünktlich"', `class="${name}" title=""`));
+  const sent = await sentByMinute(world, 1, 68, (min) => { world.searchPage = min <= 30 ? listed(25) : listed(0, 'planned'); });
+  expect(sent).toEqual({ [ME]: [1, 65], [FRIEND]: [1, 67] });
+});
+
 describe('a ride planned at 23:50 that runs 25 minutes late', () => {
   const night = 410;
   const afterMidnight = (min) => DEP + (night + min) * 60;
