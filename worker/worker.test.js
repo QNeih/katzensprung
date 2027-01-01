@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import worker from './worker.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import worker, { parseRoutes } from './worker.js';
 
 const DEP = Date.UTC(2026, 11, 22, 16, 0) / 1000;
 const id = (n) => `de:05315:${n}`;
@@ -13,7 +13,10 @@ const RIDES = [
 ];
 const OTHER = ride('9', [1, 5], [4, 110]);
 
-const stopHtml = ([n, min]) => `<div class="segment"><a href="/his/haltestelle/${id(n)}"><strong>Halt ${n}</strong>, Köln</a><div class="times"><span class="punctual" title="pünktlich">${hhmm(min)}</span></div></div>`;
+const timeHtml = (min, delay) => (delay
+  ? `<span class="delayed" title="verspätet">${hhmm(min + delay)}</span><span class="scheduled-time">(${hhmm(min)})</span>`
+  : `<span class="punctual" title="pünktlich">${hhmm(min)}</span>`);
+const stopHtml = ([n, min, delay]) => `<div class="segment"><a href="/his/haltestelle/${id(n)}"><strong>Halt ${n}</strong>, Köln</a><div class="times">${timeHtml(min, delay)}</div></div>`;
 const rideHtml = ({ line, stops }) => `<div class="route-segments"><strong><a>Linie ${line}</a></strong> Richtung: X<br>${stops.map(stopHtml).join('')}</div>`;
 const page = (r) => `<div id="route-details-0">${rideHtml(r)}</div>`;
 
@@ -43,11 +46,12 @@ const ME = 'me@example.org', FRIEND = 'friend@example.org', LATE = 'late@example
 const PHONES = { android: 'https://push.example/', iphone: 'https://web.push.apple.com/' };
 
 function makeWorld({ stored = null, state = {}, phone = 'android' } = {}) {
-  const world = { row: stored && { owner: ME, trip: JSON.stringify(stored), state: JSON.stringify(state) }, pushedTo: [], onSearch: null, searchPage: () => new Response('', { status: 503 }) };
+  const world = { row: stored && { owner: ME, trip: JSON.stringify(stored), state: JSON.stringify(state) }, pushedTo: [], board: null, onSearch: null, searchPage: () => new Response('', { status: 503 }) };
   const query = (sql, args) => {
     const { row } = world;
     if (sql.startsWith('SELECT c.email')) return { results: args.slice(1).map((email) => ({ email })) };
     if (sql.startsWith('SELECT 1 FROM contacts')) return { results: [{}] };
+    if (sql.startsWith('SELECT id FROM monitors')) return { results: world.board ? [{ id: '0'.repeat(32) }] : [] };
     if (sql.startsWith('SELECT endpoint')) return { results: args.map((email) => ({ endpoint: PHONES[phone] + email, p256dh: pushKeys.p256dh, auth: pushKeys.auth })) };
     if (/^SELECT [^]* FROM trips/.test(sql)) return { results: row ? [{ ...row }] : [] };
     if (sql.startsWith('INSERT OR IGNORE INTO trips')) {
@@ -77,11 +81,12 @@ function makeWorld({ stored = null, state = {}, phone = 'android' } = {}) {
   vi.stubGlobal('fetch', vi.fn(async (url) => {
     const u = new URL(url);
     if (Object.values(PHONES).includes(`${u.origin}/`)) { world.pushedTo.push(u.pathname.slice(1)); return new Response(''); }
+    if (u.searchParams.get('eID') === 'tx_vrsinfo_departuremonitor') return new Response(JSON.stringify({ events: world.board }));
     const during = world.onSearch;
     world.onSearch = null;
     if (during) await during();
     const q = (name) => u.searchParams.get(`tx_vrsinfo_pi_connection[${name}]`);
-    return world.searchPage(q('originId'), q('destinationId'));
+    return world.searchPage(q('originId'), q('destinationId'), q('time'));
   }));
   const run = async (min, request) => {
     vi.setSystemTime((DEP + min * 60) * 1000);
@@ -328,4 +333,90 @@ it('keeps a trip ended while the cron is running', async () => {
   world.onSearch = () => world.del(5);
   expect(await world.tick(5)).toEqual([]);
   expect(world.state()).toMatchObject({ ended: DEP + 5 * 60 });
+});
+
+const direct = { ...trip, dest: { id: id(2), name: 'Halt 2' }, legs: [trip.legs[0]] };
+const lacking = () => new Response(page(OTHER));
+const onBoard = (delay) => ({
+  line: { number: '132', direction: 'X' },
+  departure: { timetable: hhmm(0), estimate: hhmm(delay), timestamp: DEP + delay * 60 },
+});
+
+async function sentByMinute(world, from, to, before = () => {}) {
+  const sent = { [ME]: [], [FRIEND]: [] };
+  for (let min = from; min <= to; min++) {
+    before(min);
+    for (const who of await world.tick(min)) sent[who].push(min);
+  }
+  return sent;
+}
+
+it('keeps a ride last seen 25 minutes late on the departure board running when every search lacks it', async () => {
+  const world = makeWorld({ stored: direct });
+  world.searchPage = lacking;
+  const sent = await sentByMinute(world, -5, 66, (min) => { world.board = min < 20 ? [onBoard(25)] : []; });
+  expect(sent[FRIEND]).toEqual([25]);
+  expect(sent[ME].filter((min) => min > 25)).toEqual([65]);
+  expect(world.state()).toMatchObject({ toldDeparture: true, arrival: DEP + 67 * 60, soon: true });
+});
+
+it('keeps a ride last seen late in the connection search running for the contacts and the exit message', async () => {
+  const world = makeWorld({ stored: direct });
+  const delayed = () => new Response(page(ride('132', [1, 0, 25], [11, 40, 25], [2, 42, 25])));
+  const sent = await sentByMinute(world, 1, 68, (min) => { world.searchPage = min <= 30 ? delayed : lacking; });
+  expect(sent).toEqual({ [ME]: [1, 65], [FRIEND]: [1, 67] });
+  expect(world.state()).toMatchObject({ arrived: true, done: true });
+});
+
+it('sends the exit message of the next leg after the very late first leg was unseen for over 60 minutes', async () => {
+  const onward = ride('7', [2, 80], [12, 138], [3, 140]);
+  const leg = { ...trip.legs[1], dep: DEP + 80 * 60, arr: DEP + 140 * 60 };
+  const world = makeWorld({ stored: { ...trip, dest: { id: id(3), name: 'Halt 3' }, legs: [trip.legs[0], leg] } });
+  const firstLeg = page(ride('132', [1, 0, 25], [11, 40, 25], [2, 42, 25]));
+  const sent = await sentByMinute(world, 1, 141, (min) => {
+    world.searchPage = (from, to) => {
+      if (from === id(2)) return new Response(page(onward));
+      return to === id(2) && min <= 30 ? new Response(firstLeg) : lacking();
+    };
+  });
+  expect(sent).toEqual({ [ME]: [1, 65, 138], [FRIEND]: [1, 140] });
+});
+
+it('does not tell the contacts an early arrival when a very late ride is listed again without live times', async () => {
+  const world = makeWorld({ stored: direct });
+  const listed = (delay, name = 'punctual') => () => new Response(page(ride('132', [1, 0, delay], [11, 40, delay], [2, 42, delay])).replaceAll('class="punctual" title="pünktlich"', `class="${name}" title=""`));
+  const sent = await sentByMinute(world, 1, 68, (min) => { world.searchPage = min <= 30 ? listed(25) : listed(0, 'planned'); });
+  expect(sent).toEqual({ [ME]: [1, 65], [FRIEND]: [1, 67] });
+});
+
+describe('a ride planned at 23:50 that runs 25 minutes late', () => {
+  const night = 410;
+  const afterMidnight = (min) => DEP + (night + min) * 60;
+  const html = page(ride('132', [1, night, 25], [11, night + 40, 25], [2, night + 42, 25]));
+  const expected = [0, 40, 42].map((min) => ({ plan: afterMidnight(min), rt: afterMidnight(min + 25) }));
+  const timesOf = (routes) => routes[0].legs[0].stops.map(({ plan, rt }) => ({ plan, rt }));
+
+  it('gets the right days from a search before midnight', () => {
+    expect(timesOf(parseRoutes(html, '22.12.2026', afterMidnight(-1)))).toEqual(expected);
+  });
+
+  it('gets the right days from a search after midnight', () => {
+    expect(timesOf(parseRoutes(html, '23.12.2026', afterMidnight(24)))).toEqual(expected);
+  });
+
+  it('keeps a stop without a live time on the day before when the stop before it shows a time after midnight', () => {
+    const partly = page(ride('132', [1, night, 25], [11, night + 5], [2, night + 42, 25]));
+    expect(timesOf(parseRoutes(partly, '23.12.2026', afterMidnight(24))).map(({ plan }) => plan)).toEqual([0, 5, 42].map(afterMidnight));
+  });
+
+  it('sends the exit message and arrives at the late times', async () => {
+    const leg = { ...trip.legs[0], dep: afterMidnight(0), arr: afterMidnight(42) };
+    const world = makeWorld({ stored: { ...direct, plan: hhmm(night), ts: leg.dep, selectedAt: leg.dep - 600, legs: [leg] } });
+    const sent = await sentByMinute(world, night + 1, night + 68, (min) => {
+      const listedAt = min <= night + 20 ? '23:49' : '00:14';
+      world.searchPage = (from, to, time) => (time === listedAt ? new Response(html) : lacking());
+    });
+    expect(sent).toEqual({ [ME]: [night + 1, night + 65], [FRIEND]: [night + 1, night + 67] });
+    expect(world.state()).toMatchObject({ arrival: afterMidnight(67), arrived: true, done: true });
+  });
 });

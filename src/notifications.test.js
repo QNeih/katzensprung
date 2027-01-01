@@ -117,6 +117,16 @@ describe('next stop', () => {
   });
 });
 
+describe('next stop of a ride with unknown stops', () => {
+  const kept = { legs: [{ ...ride('1', ['A', 25], ['C', 67]), stopsUnknown: true }] };
+
+  it('announces the exit only 2 minutes before arrival', () => {
+    expect(nextStops(kept, {}, 25).sent).toEqual([]);
+    expect(nextStops(kept, {}, 64).sent).toEqual([]);
+    expect(nextStops(kept, {}, 65).sent).toEqual(['Nächster Halt: C – aussteigen']);
+  });
+});
+
 describe('contacts: start of the trip', () => {
   const invited = trip({ invite: [A, B] });
 
@@ -183,6 +193,21 @@ describe('picked while already on the tram', () => {
   it('still announces the change on a late tram that is past its planned arrival only', () => {
     const late = onBoard({ ts: at(5), legs: [leg('a', 0, 8), leg('b', 14, 20)] });
     expect(stateAfterEdit(null, late, null, at(12)).transfers).toEqual({});
+  });
+});
+
+describe('a very late tram at pick time', () => {
+  const leg = { line: '18', direction: 'Bonn', from: { id: 'de:05315:1', name: 'Neumarkt' }, to: { id: 'de:05315:4', name: 'Sülz' }, dep: at(0), arr: at(30) };
+
+  it('counts as seen when it is picked 25 minutes late', () => {
+    const picked = trip({ ts: at(25), selectedAt: at(26), legs: [leg] });
+    const { seen } = stateAfterEdit(null, picked, null, at(27));
+    expect(seen[0].at).toBe(at(26));
+    expect(seen[0].ride.stops.map((s) => s.rt)).toEqual([at(25), at(55)]);
+  });
+
+  it('leaves no record when it is picked less than 10 minutes late', () => {
+    expect(stateAfterEdit(null, trip({ ts: at(9), legs: [leg] }), null, at(1))).not.toHaveProperty('seen');
   });
 });
 

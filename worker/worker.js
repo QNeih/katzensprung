@@ -25,7 +25,7 @@
 // Jede JSON-Antwort enthält `now` (Serverzeit in Unix-Sekunden), damit die App eine falsch gehende Handyuhr ausgleicht.
 
 import { arrivalStep } from '../src/arrival.js';
-import { cleanLegs, findConnection, isUnknown, ridesOf } from '../src/connection.js';
+import { cleanLegs, findConnection, isUnknown, ridesOf, sightDeparture } from '../src/connection.js';
 import { arrivalUntold, contactStep, countdownStep, inviteStep, nextStopStep, pickedOnBoard, planTs, previousTrip, short, stateAfterEdit } from '../src/notifications.js';
 
 const LEGACY = new Set(['c7b9e206e5a96d00ddc7b174b3c8b621', '261a26437a2829b18f972a268b25c598']);
@@ -189,13 +189,16 @@ async function route(from, to, t, arr) {
   });
   const r = await fetch(`${VRS}/fahrplanauskunft?${p}`, { headers: UA });
   if (!r.ok) throw new Error(`vrs ${r.status}`);
-  return parseRoutes(await r.text(), date);
+  return parseRoutes(await r.text(), date, t);
 }
+
+const DAY = 86400;
+const onNearestDay = (ts, reference) => ts + Math.round((reference - ts) / DAY) * DAY;
 
 // Zerlegt das HTML der VRS-Verbindungsauskunft. Aufbau je Verbindung:
 // <div id="route-details-N"> … <div class="route-segments"> je Teilstrecke (Fahrt oder Fußweg) …
 // Segmente: origin (ab), line (Linie + Richtung), intermediates (ab), destination (an).
-export function parseRoutes(html, date) {
+export function parseRoutes(html, date, searchedAt) {
   const routes = [];
   const parts = html.split(/<div id="route-details-\d+"/).slice(1);
   for (const part of parts) {
@@ -203,10 +206,10 @@ export function parseRoutes(html, date) {
     const legs = [];
     let prev = null; // für Tageswechsel
     const ts = (hhmm) => {
-      let v = berlinTs(date, hhmm);
-      if (prev !== null) while (v < prev - 12 * 3600) v += 86400;
-      prev = v;
-      return v;
+      const v = berlinTs(date, hhmm);
+      if (prev !== null) prev = onNearestDay(v, prev);
+      else prev = v < searchedAt - DAY / 2 ? v + DAY : v;
+      return prev;
     };
     for (const seg of body.split('<div class="route-segments').slice(1)) {
       const line = seg.match(/Linie ([^<]+)<\/a>\s*<\/strong>\s*Richtung:\s*([^<]+)</);
@@ -220,7 +223,7 @@ export function parseRoutes(html, date) {
         if (!time) continue;
         const shown = ts(time[3]);
         const hasRt = time[1] === 'punctual' || time[1] === 'delayed' || time[2] === 'pünktlich' || time[2] === 'verspätet';
-        const plan = sched ? ts(sched[1]) : shown;
+        const plan = sched ? onNearestDay(berlinTs(date, sched[1]), shown) : shown;
         const [, rawName = '', place = ''] = name;
         const pm = rawName.match(/^(.*?)\s*\(Gleis ([^)]+)\)$/);
         stops.push({
@@ -508,8 +511,8 @@ async function tick(env) {
 
 const t = (s) => s.rt ?? s.plan;
 
-async function tripRoute(trip, dep) {
-  return findConnection(({ from = trip.stopId, to = trip.dest.id, t }) => route(from, to, t), trip, Math.min(planTs(trip), dep || trip.ts) - 300);
+async function tripRoute(trip, dep, seen) {
+  return findConnection(({ from = trip.stopId, to = trip.dest.id, t }) => route(from, to, t), trip, Math.min(planTs(trip), dep || trip.ts) - 300, { seen, now: now() });
 }
 
 // Mitverfolgen: was ein eingeladener Kontakt nach dem Antippen einer Benachrichtigung sieht (nur lesen).
@@ -528,7 +531,7 @@ async function follow(env, viewer, owner) {
   };
   if (trip.dest && !st.arrived) {
     try {
-      const { route: r, live } = await tripRoute(trip, st.dep);
+      const { route: r, live } = await tripRoute(trip, st.dep, st.seen);
       if (r && live) {
         const rides = r.legs.filter((l) => l.type === 'ride');
         out.legs = rides.map((l) => ({ line: l.line, direction: l.direction, from: l.stops[0].name, to: l.stops.at(-1).name, dep: t(l.stops[0]), arr: t(l.stops.at(-1)), arrPlan: l.stops.at(-1).plan }));
@@ -581,6 +584,7 @@ async function step(env, row) {
       const d = await departures(env, trip.stopId);
       const e = d.events.find((x) => x.line?.number === trip.line && x.line?.direction === trip.direction && x.departure?.timetable === trip.plan);
       if (e) dep = e.departure.timestamp;
+      if (e?.departure.estimate) st.seen = sightDeparture(st.seen, trip, dep, n);
     } catch {}
     if (n < dep - 20) {
       advance(countdownStep(trip, st, dep, n));
@@ -599,7 +603,8 @@ async function step(env, row) {
   }
 
   // 2. Unterwegs: Verbindung zum Ziel (Echtzeit an jedem Halt)
-  const found = await tripRoute(trip, st.dep);
+  const found = await tripRoute(trip, st.dep, st.seen);
+  st.seen = found.seen;
   if (isUnknown(found)) return save();
   const { route: r, live } = found;
   const arr = t(ridesOf(r).at(-1).stops.at(-1));

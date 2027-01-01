@@ -58,8 +58,8 @@ export function useNow(ms = 1000) {
 
 // --- Speicher ----------------------------------------------------------------------------------
 
-const read = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
-const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+export const read = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
+export const write = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 
 export function useStored(key, init) {
   const [v, setV] = useState(() => read(key, init));
